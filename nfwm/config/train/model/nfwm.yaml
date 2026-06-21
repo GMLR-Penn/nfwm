@@ -1,0 +1,55 @@
+_target_: nfwm.NFWM
+noise_std: ${loss.nfwm.noise_std}
+fixed_prior_sigma_eq_1: ${loss.nfwm.fixed_prior_sigma_eq_1}
+temporal_agg_enabled: false
+temporal_agg_hidden_dim: 512
+temporal_agg_output_dim: 128
+temporal_agg_dropout: 0.0
+inverse_dynamics_enabled: false
+inverse_dynamics_pool: flatten
+inverse_dynamics_input_mode: delta
+inverse_dynamics_hidden_dim: 256
+inverse_dynamics_action_dim: ${patch_dim}
+inverse_dynamics_dropout: 0.0
+
+encoder:
+  _target_: nfwm.InvertiblePatchEncoder
+  image_size: ${img_size}
+  patch_size: ${patch_size}
+  in_channels: 3
+  hidden_dim: ${embed_dim}
+  layers_per_block:
+    - 3
+    - 3
+    - 3
+    - 3
+  heads: 3
+  dim_head: 64
+  mlp_dim: 768
+  dropout: 0.0
+  soft_clip: 4.0
+  use_softplus_scale: true
+  sigma_min: 0.1
+
+predictor:
+  _target_: nfwm.PatchARPredictor
+  image_size: ${img_size}
+  patch_size: ${patch_size}
+  in_channels: 3
+  num_frames: ${history_size}
+  input_dim: ${patch_dim}
+  hidden_dim: ${embed_dim}
+  output_dim: ${patch_dim}
+  depth: 6
+  heads: 16
+  mlp_dim: 2048
+  dim_head: 64
+  dropout: 0.1
+  emb_dropout: 0.0
+  fixed_prior_sigma_eq_1: ${loss.nfwm.fixed_prior_sigma_eq_1}
+  sigma_floor: 1e-4
+
+action_encoder:
+  _target_: module.Embedder
+  input_dim: ???
+  emb_dim: ${patch_dim}

@@ -1,0 +1,53 @@
+defaults:
+  - _self_
+  - launcher: local
+  - data: pusht
+  - model: nfwm
+
+objective: nfwm
+output_model_name: nfwm_pusht
+subdir: ${hydra:job.id}
+checkpoint_epoch_interval: 1
+
+num_workers: 0
+train_split: 0.9
+seed: 3072
+img_size: 96
+patch_size: 8
+patch_dim: 192
+embed_dim: 192
+history_size: 3
+image_preprocess: raw
+
+trainer:
+  max_epochs: 100
+  devices: auto
+  accelerator: gpu
+  precision: bf16
+  gradient_clip_val: 1.0
+
+loader:
+  batch_size: 128
+  num_workers: ${num_workers}
+  persistent_workers: false
+  prefetch_factor: null
+  pin_memory: True
+
+optimizer:
+  type: AdamW
+  lr: 5e-5
+  weight_decay: 1e-3
+
+num_preds: 1
+
+loss:
+  nfwm:
+    fixed_prior_sigma_eq_1: true
+    noise_std: 0.03
+    val_noise: true
+    per_dim_mean: true
+    logdet_weight: 0.1
+    latent_norm_weight: 1e-4
+    inverse_dynamics_weight: 0.0
+    temporal_straightening_weight: 0.0
+    temporal_straightening_step_thresh: 1e-6

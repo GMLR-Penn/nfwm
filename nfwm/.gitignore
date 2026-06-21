@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments and local config
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# Build/package artifacts
+build/
+dist/
+*.egg-info/
+
+# Experiment tracking and generated training/eval output
+outputs/
+lightning_logs/
+wandb/
+multirun/
+
+# Slurm/runtime logs
+*.log
+*.out
+*.err
+slurm-*.out
+
+# Large local data/model artifacts
+*.h5
+*.hdf5
+*.h5.zst
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.onnx
+*.mp4
+
+# Machine-local environment snapshots
+environment*.json

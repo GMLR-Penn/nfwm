@@ -1,0 +1,16 @@
+# @package _global_
+# Local launcher configuration (no SLURM)
+
+defaults:
+  - override /hydra/launcher: basic
+
+wandb:
+  enabled: False
+  config:
+    entity: null
+    project: nfwm
+    name: ${output_model_name}
+    id: ${subdir}
+    resume: allow
+    log_model: False
+    save_dir: null
