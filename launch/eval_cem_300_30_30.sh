@@ -65,6 +65,7 @@ conda activate jepa-wms
 NUM_EVAL="${NUM_EVAL:-50}"
 EVAL_BUDGET="${EVAL_BUDGET:-50}"
 GOAL_OFFSET_STEPS="${GOAL_OFFSET_STEPS:-25}"
+SAVE_IMAGINATION="${SAVE_IMAGINATION:-true}"
 PLAN_HORIZON=5
 RECEDING_HORIZON=5
 ACTION_BLOCK=5
@@ -108,6 +109,7 @@ run_eval() {
     eval.num_eval="$NUM_EVAL" \
     eval.eval_budget="$EVAL_BUDGET" \
     eval.goal_offset_steps="$GOAL_OFFSET_STEPS" \
+    eval.save_imagination="$SAVE_IMAGINATION" \
     plan_config.horizon="$PLAN_HORIZON" \
     plan_config.receding_horizon="$RECEDING_HORIZON" \
     plan_config.action_block="$ACTION_BLOCK" \

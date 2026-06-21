@@ -30,6 +30,11 @@ eval:
   eval_budget: 50
   img_size: 96
   dataset_name: pusht_expert_val
+  save_imagination: true
+  imagination_force_noise: false
+  imagination_decode_batch_size: 64
+  imagination_display_size: 224
+  imagination_fps: 5
   callables:
     - method: _set_state
       args:

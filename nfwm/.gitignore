@@ -46,3 +46,4 @@ slurm-*.out
 
 # Machine-local environment snapshots
 environment*.json
+requirements_frozen_v*.txt
