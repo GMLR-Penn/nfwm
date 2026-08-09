@@ -1,0 +1,17 @@
+einops==0.8.2
+gymnasium==1.2.3
+h5py==3.16.0
+hydra-core==1.3.2
+imageio==2.37.2
+imageio-ffmpeg==0.6.0
+lightning==2.6.1
+matplotlib==3.10.8
+numpy==2.2.6
+opencv-python==4.13.0.92
+Pillow==11.3.0
+scikit-learn==1.7.2
+stable-pretraining==0.1.6
+stable-worldmodel @ git+https://github.com/galilai-group/stable-worldmodel.git
+torch==2.11.0
+torchvision==0.26.0
+wandb==0.25.1

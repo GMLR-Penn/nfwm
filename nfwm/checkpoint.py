@@ -1,0 +1,108 @@
+from pathlib import Path
+
+import torch
+from omegaconf import OmegaConf
+
+from module import Embedder
+from nfwm import NFWM, InvertiblePatchEncoder, PatchARPredictor
+
+
+def _section_kwargs(section, names):
+    return {name: section[name] for name in names if name in section}
+
+
+def _build_model(cfg):
+    model_cfg = cfg.model
+    encoder_cfg = model_cfg.encoder
+    predictor_cfg = model_cfg.predictor
+    action_cfg = model_cfg.action_encoder
+
+    encoder = InvertiblePatchEncoder(
+        **_section_kwargs(
+            encoder_cfg,
+            [
+                "image_size",
+                "patch_size",
+                "in_channels",
+                "hidden_dim",
+                "layers_per_block",
+                "heads",
+                "dim_head",
+                "mlp_dim",
+                "dropout",
+                "soft_clip",
+                "use_softplus_scale",
+                "sigma_min",
+                "scan_order",
+                "num_register_tokens",
+                "register_position",
+                "register_tokens_learnable",
+                "register_noise_std",
+                "register_noise_temporal_shared",
+            ],
+        )
+    )
+    predictor_kwargs = _section_kwargs(
+        predictor_cfg,
+        [
+            "image_size",
+            "patch_size",
+            "in_channels",
+            "num_frames",
+            "input_dim",
+            "hidden_dim",
+            "output_dim",
+            "depth",
+            "heads",
+            "dim_head",
+            "mlp_dim",
+            "dropout",
+            "emb_dropout",
+            "fixed_prior_sigma_eq_1",
+            "sigma_floor",
+        ],
+    )
+    predictor_kwargs["num_register_tokens"] = encoder.num_register_tokens
+    predictor = PatchARPredictor(**predictor_kwargs)
+    action_encoder = Embedder(
+        **_section_kwargs(
+            action_cfg,
+            ["input_dim", "smoothed_dim", "emb_dim", "mlp_scale"],
+        )
+    )
+    return NFWM(
+        encoder=encoder,
+        predictor=predictor,
+        action_encoder=action_encoder,
+        noise_std=float(model_cfg.get("noise_std", 0.05)),
+        fixed_prior_sigma_eq_1=bool(model_cfg.get("fixed_prior_sigma_eq_1", True)),
+        inverse_dynamics_hidden_dim=int(
+            model_cfg.get("inverse_dynamics_hidden_dim", 128)
+        ),
+        inverse_dynamics_action_dim=int(
+            model_cfg.get("inverse_dynamics_action_dim", 192)
+        ),
+        inverse_dynamics_dropout=float(model_cfg.get("inverse_dynamics_dropout", 0.0)),
+    )
+
+
+def load_nfwm(checkpoint: str | Path, device: torch.device | str = "cpu"):
+    """Strictly load a current NFWM checkpoint or an equivalent earlier checkpoint."""
+    checkpoint = Path(checkpoint).expanduser().resolve()
+    if not checkpoint.is_file():
+        raise FileNotFoundError(checkpoint)
+
+    config_path = checkpoint.parent / "config.yaml"
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            f"Missing model config next to checkpoint: {config_path}"
+        )
+    cfg = OmegaConf.load(config_path)
+    model = _build_model(cfg)
+
+    state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    if isinstance(state, dict) and "state_dict" in state:
+        state = state["state_dict"]
+    state = {key.removeprefix("model."): value for key, value in state.items()}
+    model.load_state_dict(state, strict=True)
+    return model.to(device)

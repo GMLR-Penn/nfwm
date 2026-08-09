@@ -1,0 +1,6 @@
+dataset:
+  name: libero/libero_90_all_7d.h5
+  num_steps: ${eval:'${num_preds} + ${history_size}'}
+  frameskip: 5
+  keys_to_load: [pixels, action]
+  keys_to_cache: [action]

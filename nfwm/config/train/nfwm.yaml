@@ -7,21 +7,24 @@ defaults:
 objective: nfwm
 output_model_name: nfwm_pusht
 subdir: ${hydra:job.id}
-checkpoint_epoch_interval: 1
+init_model_checkpoint: null
+init_model_strict: true
+checkpoint_epoch_offset: 0
+checkpoint_every_n_epochs: 1
 
-num_workers: 0
+num_workers: 6
 train_split: 0.9
 seed: 3072
 img_size: 96
 patch_size: 8
-patch_dim: 192
 embed_dim: 192
 history_size: 3
+num_preds: 1
 image_preprocess: raw
 
 trainer:
-  max_epochs: 100
-  devices: auto
+  max_epochs: 25
+  devices: 1
   accelerator: gpu
   precision: bf16
   gradient_clip_val: 1.0
@@ -29,25 +32,55 @@ trainer:
 loader:
   batch_size: 128
   num_workers: ${num_workers}
-  persistent_workers: false
-  prefetch_factor: null
-  pin_memory: True
+  persistent_workers: true
+  prefetch_factor: 3
+  pin_memory: true
 
 optimizer:
   type: AdamW
   lr: 5e-5
   weight_decay: 1e-3
 
-num_preds: 1
-
 loss:
   nfwm:
     fixed_prior_sigma_eq_1: true
-    noise_std: 0.03
+    noise_std: 0.05
     val_noise: true
     per_dim_mean: true
-    logdet_weight: 0.1
-    latent_norm_weight: 1e-4
-    inverse_dynamics_weight: 0.0
-    temporal_straightening_weight: 0.0
-    temporal_straightening_step_thresh: 1e-6
+    prior_nll_weight: 1.0
+    logdet_weight: 1.0
+    latent_norm_weight: 0.0
+    inverse_dynamics_weight: 0.1
+    inverse_dynamics_target: encoded_action
+
+rollout_viz:
+  enabled: true
+  every_n_epochs: 1
+  dataset: ${oc.env:LOCAL_DATASET_DIR}/datasets/${data.dataset.name}
+  train_dataset: ${oc.env:LOCAL_DATASET_DIR}/datasets/${data.dataset.name}
+  output_dir: ${oc.env:NFWM_RUNTIME_ROOT}/rollout_viz/${subdir}
+  horizon: 5
+  frameskip: ${data.dataset.frameskip}
+  history_size: ${history_size}
+  img_size: ${img_size}
+  display_size: 224
+  display_flip_vertical: false
+  episode_index: null
+  start_step: null
+  seed: ${seed}
+
+wandb:
+  enabled: true
+  config:
+    project: nfwm
+    entity: null
+    name: ${output_model_name}
+    id: ${subdir}
+    save_dir: ${oc.env:WANDB_DIR}
+    resume: allow
+
+hydra:
+  run:
+    dir: ${oc.env:NFWM_RUNTIME_ROOT}/hydra/${subdir}
+  job:
+    chdir: false

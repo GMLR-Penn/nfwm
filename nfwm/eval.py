@@ -1,313 +1,826 @@
+import argparse
+import csv
+import gc
+import hashlib
+import json
 import os
+import re
+import time
+import types
+from pathlib import Path
 
 os.environ["MUJOCO_GL"] = "egl"
 
-import time
-from pathlib import Path
+import matplotlib
 
-import hydra
-import imageio.v2 as imageio
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import gymnasium as gym
 import numpy as np
 import stable_pretraining as spt
-import torch
-from omegaconf import DictConfig, OmegaConf, open_dict
-from sklearn import preprocessing
-from torchvision import tv_tensors
-from torchvision.transforms import v2 as transforms
 import stable_worldmodel as swm
+import torch
+from sklearn import preprocessing
+from stable_worldmodel.solver import CEMSolver
+from torchvision.transforms import v2 as transforms
+
+from checkpoint import load_nfwm
 
 
-class RecordingWorldModelPolicy(swm.policy.WorldModelPolicy):
-    """World-model policy that records inputs needed for imagination videos."""
+TASKS = {
+    "pusht": {
+        "title": "PushT",
+        "dataset": "pusht_expert_val",
+        "process_keys": ["action", "proprio", "state"],
+        "world": {"env_name": "swm/PushT-v1"},
+        "callables": [
+            {"method": "_set_state", "args": {"state": {"value": "state"}}},
+            {
+                "method": "_set_goal_state",
+                "args": {"goal_state": {"value": "goal_state"}},
+            },
+        ],
+    },
+    "reacher": {
+        "title": "Reacher",
+        "dataset": "reacher",
+        "process_keys": ["action"],
+        "world": {
+            "env_name": "swm/ReacherDMControl-v0",
+            "task": "qpos_match",
+        },
+        "callables": [
+            {
+                "method": "set_state",
+                "args": {
+                    "qpos": {"value": "qpos"},
+                    "qvel": {"value": "qvel"},
+                },
+            },
+            {
+                "method": "set_target_qpos",
+                "args": {"target_qpos": {"value": "goal_qpos"}},
+            },
+        ],
+    },
+    "cube": {
+        "title": "Cube",
+        "dataset": "ogbench/cube_single_expert",
+        "process_keys": ["action"],
+        "world": {
+            "env_name": "swm/OGBCube-v0",
+            "env_type": "single",
+            "ob_type": "states",
+            "multiview": False,
+            "width": 224,
+            "height": 224,
+            "visualize_info": False,
+            "terminate_at_goal": True,
+        },
+        "callables": [
+            {
+                "method": "set_state",
+                "args": {
+                    "qpos": {"value": "qpos"},
+                    "qvel": {"value": "qvel"},
+                },
+            },
+            {
+                "method": "set_target_pos",
+                "args": {
+                    "cube_id": {"value": 0, "in_dataset": False},
+                    "target_pos": {"value": "goal_privileged_block_0_pos"},
+                    "target_quat": {"value": "goal_privileged_block_0_quat"},
+                },
+            },
+        ],
+    },
+    "tworoom": {
+        "title": "TwoRoom",
+        "dataset": "tworoom",
+        "process_keys": ["action", "proprio"],
+        "world": {"env_name": "swm/TwoRoom-v1"},
+        "callables": [
+            {
+                "method": "_set_state",
+                "args": {"state": {"value": "proprio"}},
+            },
+            {
+                "method": "_set_goal_state",
+                "args": {"goal_state": {"value": "goal_proprio"}},
+            },
+        ],
+    },
+    "tworoom_teleport": {
+        "title": "TwoRoom Teleport",
+        "dataset": "tworoom_teleport_paired",
+        "process_keys": ["action", "proprio"],
+        "world": {"env_name": "nfwm/TwoRoomTeleport-v0"},
+        "callables": [
+            {
+                "method": "_set_state",
+                "args": {"state": {"value": "proprio"}},
+            },
+            {
+                "method": "_set_goal_state",
+                "args": {"goal_state": {"value": "goal_proprio"}},
+            },
+            {
+                "method": "_set_teleport_episode",
+                "args": {"episode_idx": {"value": "ep_idx"}},
+            },
+        ],
+    },
+}
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.initial_pixels = None
-        self.executed_actions = []
 
-    def get_action(self, info_dict: dict, **kwargs):
-        if self.initial_pixels is None and "pixels" in info_dict:
-            self.initial_pixels = np.asarray(info_dict["pixels"]).copy()
-        action = super().get_action(info_dict, **kwargs)
-        self.executed_actions.append(np.asarray(action).copy())
-        return action
+def register_tworoom_teleport_env() -> None:
+    env_id = TASKS["tworoom_teleport"]["world"]["env_name"]
+    if env_id not in gym.registry:
+        gym.register(
+            id=env_id,
+            entry_point=("teleport_env:TeleportTwoRoomEnv"),
+        )
 
 
-def img_transform(cfg):
-    image_preprocess = cfg.get(
-        "image_preprocess", cfg.eval.get("image_preprocess", "imagenet")
-    )
+class DeterministicGaussianNoise:
+    """Apply a reproducible corruption determined by the image contents."""
+
+    def __init__(self, std: float, seed: int):
+        self.std = float(std)
+        self.seed = int(seed)
+
+    def __call__(self, image: torch.Tensor) -> torch.Tensor:
+        if self.std <= 0:
+            return image
+
+        image_cpu = image.detach().to(device="cpu").contiguous()
+        digest = hashlib.blake2b(
+            image_cpu.numpy().tobytes(),
+            digest_size=8,
+            person=b"nfwm-eval-noise",
+        ).digest()
+        content_seed = int.from_bytes(digest, byteorder="little", signed=False)
+        noise_seed = (self.seed ^ content_seed) & ((1 << 63) - 1)
+        generator = torch.Generator(device="cpu").manual_seed(noise_seed)
+        noise = torch.randn(
+            image_cpu.shape,
+            generator=generator,
+            dtype=torch.float32,
+            device="cpu",
+        ).to(device=image.device, dtype=image.dtype)
+        return image + self.std * noise
+
+
+def image_transform(
+    img_size: int,
+    preprocess: str,
+    *,
+    noise_std: float = 0.0,
+    noise_seed: int = 0,
+):
     steps = [
         transforms.ToImage(),
         transforms.ToDtype(torch.float32, scale=True),
     ]
-    if image_preprocess == "imagenet":
+    if preprocess == "imagenet":
         steps.append(transforms.Normalize(**spt.data.dataset_stats.ImageNet))
-    elif image_preprocess != "raw":
-        raise ValueError(f"Unknown image_preprocess={image_preprocess}")
-    steps.append(transforms.Resize(size=cfg.eval.img_size))
-    transform = transforms.Compose(steps)
-    return transform
+    elif preprocess != "raw":
+        raise ValueError(f"Unknown image preprocessing: {preprocess}")
+    steps.append(transforms.Resize(size=img_size))
+    if noise_std > 0:
+        # Training injects pixel noise after resize/normalization as well.
+        steps.append(DeterministicGaussianNoise(noise_std, noise_seed))
+    return transforms.Compose(steps)
 
 
-def get_episodes_length(dataset, episodes):
-    col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
+def episode_positions_for_rows(dataset, rows):
+    """Return episode ids, local steps, and lengths for flattened dataset rows."""
+    rows = np.asarray(rows, dtype=np.int64)
+    column_names = set(dataset.column_names)
+    episode_key = None
+    if "episode_idx" in column_names:
+        episode_key = "episode_idx"
+    elif "ep_idx" in column_names:
+        episode_key = "ep_idx"
 
-    episode_idx = dataset.get_col_data(col_name)
-    step_idx = dataset.get_col_data("step_idx")
-    lengths = []
-    for ep_id in episodes:
-        lengths.append(np.max(step_idx[episode_idx == ep_id]) + 1)
-    return np.array(lengths)
+    if episode_key is not None and "step_idx" in column_names:
+        row_data = dataset.get_row_data(rows)
+        episode_ids = np.asarray(row_data[episode_key])
+        starts = np.asarray(row_data["step_idx"])
+        episode_lengths = {
+            episode_id: length
+            for episode_id, length in zip(
+                np.unique(dataset.get_col_data(episode_key)),
+                dataset.lengths,
+                strict=True,
+            )
+        }
+        lengths = np.asarray(
+            [episode_lengths[episode_id] for episode_id in episode_ids]
+        )
+        return episode_ids, starts, lengths
+
+    offsets = np.asarray(dataset.offsets, dtype=np.int64)
+    all_lengths = np.asarray(dataset.lengths, dtype=np.int64)
+    episode_ids = np.searchsorted(offsets, rows, side="right") - 1
+    if np.any(episode_ids < 0):
+        raise ValueError("Dataset rows precede the first episode offset")
+    starts = rows - offsets[episode_ids]
+    lengths = all_lengths[episode_ids]
+    if np.any(starts < 0) or np.any(starts >= lengths):
+        raise ValueError("Dataset rows do not map to valid episode-local steps")
+    return episode_ids, starts, lengths
 
 
-def get_dataset(cfg, dataset_name):
-    dataset_path = Path(cfg.cache_dir or swm.data.utils.get_cache_dir())
-    dataset = swm.data.HDF5Dataset(
-        dataset_name,
-        keys_to_cache=cfg.dataset.keys_to_cache,
-        cache_dir=dataset_path,
+def build_eval_subset(dataset, num_eval: int, goal_offset: int, seed: int):
+    valid_counts = np.maximum(np.asarray(dataset.lengths) - goal_offset, 0)
+    valid_rows = np.concatenate(
+        [
+            np.arange(offset, offset + count, dtype=np.int64)
+            for offset, count in zip(dataset.offsets, valid_counts, strict=True)
+            if count > 0
+        ]
     )
-    return dataset
+    if len(valid_rows) < num_eval:
+        raise ValueError(f"Only {len(valid_rows)} valid starts for num_eval={num_eval}")
+
+    generator = np.random.default_rng(seed)
+    selected = generator.choice(len(valid_rows) - 1, size=num_eval, replace=False)
+    selected = np.sort(valid_rows[selected])
+    episode_ids, starts, _ = episode_positions_for_rows(dataset, selected)
+    return selected, episode_ids, starts
 
 
-def _initial_pixels_to_tensor(raw_pixels, pixel_transform, device):
-    pixels = np.asarray(raw_pixels)
-    if pixels.ndim == 5:
-        pixels = pixels[:, -1]
-    if pixels.ndim != 4:
-        raise ValueError(f"Expected initial pixels as (B,H,W,C), got {pixels.shape}")
-
-    if pixels.shape[-1] in (1, 3):
-        pixels = np.transpose(pixels, (0, 3, 1, 2))
-    elif pixels.shape[1] not in (1, 3):
-        raise ValueError(f"Could not infer channel dimension from {pixels.shape}")
-
-    frames = [pixel_transform(tv_tensors.Image(x)) for x in pixels]
-    return torch.stack(frames).to(device)
-
-
-def _normalize_action_blocks(raw_actions, process, action_block):
-    actions = np.asarray(raw_actions, dtype=np.float32)
-    if actions.ndim != 3:
-        raise ValueError(f"Expected actions as (B,T,A), got {actions.shape}")
-
-    usable_steps = (actions.shape[1] // action_block) * action_block
-    if usable_steps == 0:
+def load_eval_subset(dataset, path: str, num_eval: int, goal_offset: int):
+    manifest_path = Path(path)
+    with manifest_path.open() as handle:
+        payload = json.load(handle)
+    selected = np.asarray(
+        payload["eval_rows"] if isinstance(payload, dict) else payload,
+        dtype=np.int64,
+    )
+    if selected.ndim != 1 or len(selected) != num_eval:
         raise ValueError(
-            f"Need at least {action_block} executed actions, got {actions.shape[1]}"
+            f"{manifest_path} must contain exactly {num_eval} one-dimensional eval rows"
         )
-    actions = np.nan_to_num(actions[:, :usable_steps], nan=0.0)
+    if len(np.unique(selected)) != len(selected):
+        raise ValueError(f"{manifest_path} contains duplicate eval rows")
+    if selected.min() < 0 or selected.max() >= len(dataset):
+        raise ValueError(f"{manifest_path} contains rows outside the dataset")
 
-    batch, steps, action_dim = actions.shape
-    if "action" in process:
-        flat = actions.reshape(-1, action_dim)
-        actions = process["action"].transform(flat).reshape(batch, steps, action_dim)
-
-    return actions.reshape(batch, usable_steps // action_block, action_block * action_dim)
-
-
-def _tensor_to_uint8_video(frames, display_size):
-    if frames.ndim != 4:
-        raise ValueError(f"Expected frames as (T,C,H,W), got {frames.shape}")
-    frames = frames.detach().float().clamp(0.0, 1.0)
-    if display_size and frames.shape[-1] != display_size:
-        frames = torch.nn.functional.interpolate(
-            frames,
-            size=(display_size, display_size),
-            mode="bilinear",
-            align_corners=False,
+    episode_ids, starts, episode_lengths = episode_positions_for_rows(dataset, selected)
+    invalid = [
+        int(row)
+        for row, start, episode_length in zip(
+            selected, starts, episode_lengths, strict=True
         )
-    frames = frames.permute(0, 2, 3, 1).mul(255.0).round()
-    frames = frames.nan_to_num(nan=0.0, posinf=255.0, neginf=0.0)
-    return frames.byte().cpu().numpy()
+        if int(start) + goal_offset >= int(episode_length)
+    ]
+    if invalid:
+        raise ValueError(
+            f"{manifest_path} has starts without a {goal_offset}-step goal: {invalid}"
+        )
+    return selected, episode_ids, starts
 
 
-@torch.no_grad()
-def save_imagination_videos(policy, model, process, transform, output_dir, cfg):
-    if not cfg.eval.get("save_imagination", True):
-        return
-    if policy.initial_pixels is None:
-        raise RuntimeError("No initial pixels were recorded during evaluation.")
-    if not policy.executed_actions:
-        raise RuntimeError("No executed actions were recorded during evaluation.")
-    if not hasattr(model, "encoder") or not hasattr(model.encoder, "reverse"):
-        raise TypeError("Model does not expose an invertible encoder.reverse decoder.")
-
-    device = next(model.parameters()).device
-    raw_actions = np.stack(policy.executed_actions, axis=1)
-    action_blocks = _normalize_action_blocks(
-        raw_actions, process, cfg.plan_config.action_block
+def validate_teleport_eval_subset(dataset, episodes, starts, goal_offset):
+    chunks = dataset.load_chunk(
+        np.asarray(episodes),
+        np.asarray(starts),
+        np.asarray(starts) + goal_offset + 1,
     )
-    num_blocks = action_blocks.shape[1]
-
-    pixels = _initial_pixels_to_tensor(policy.initial_pixels, transform["pixels"], device)
-    info = {"pixels": pixels.unsqueeze(1).unsqueeze(1)}
-    action_sequence = torch.from_numpy(action_blocks.astype(np.float32)).to(device)
-    action_sequence = action_sequence.unsqueeze(1)
-
-    model.eval()
-    out = model.rollout(
-        info,
-        action_sequence,
-        history_size=1,
-        force_noise=bool(cfg.eval.get("imagination_force_noise", False)),
-    )
-    pred = out["predicted_emb"][:, 0, 1 : 1 + num_blocks]
-    batch, steps, num_patches, patch_dim = pred.shape
-
-    flat = pred.reshape(batch * steps, num_patches, patch_dim)
-    chunk_size = int(cfg.eval.get("imagination_decode_batch_size", 64))
-    decoded_chunks = []
-    for chunk in flat.split(chunk_size, dim=0):
-        decoded_chunks.append(model.encoder.reverse(chunk).clamp(0.0, 1.0).cpu())
-    decoded = torch.cat(decoded_chunks, dim=0).reshape(
-        batch, steps, *decoded_chunks[0].shape[1:]
-    )
-
-    videos = torch.cat([pixels.detach().cpu().unsqueeze(1), decoded], dim=1)
-
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    fps = int(cfg.eval.get("imagination_fps", 5))
-    display_size = int(cfg.eval.get("imagination_display_size", 224))
-    for env_idx, frames in enumerate(videos):
-        frames_np = _tensor_to_uint8_video(frames, display_size)
-        imageio.mimsave(output_dir / f"env_{env_idx}.mp4", frames_np, fps=fps)
-
-    with (output_dir / "summary.txt").open("w") as f:
-        f.write(f"num_envs: {batch}\n")
-        f.write(f"num_future_blocks: {steps}\n")
-        f.write(f"action_block: {cfg.plan_config.action_block}\n")
-        f.write(f"source_policy: {cfg.policy}\n")
-        f.write(f"force_noise: {bool(cfg.eval.get('imagination_force_noise', False))}\n")
-
-
-@hydra.main(version_base=None, config_path="./config/eval", config_name="pusht_nfwm")
-def run(cfg: DictConfig):
-    """Run NFWM CEM evaluation on PushT."""
-    assert (
-        cfg.plan_config.horizon * cfg.plan_config.action_block <= cfg.eval.eval_budget
-    ), "Planning horizon must be smaller than or equal to eval_budget"
-
-    cfg.world.max_episode_steps = 2 * cfg.eval.eval_budget
-    world = swm.World(**cfg.world, image_shape=(224, 224))
-
-    transform = {
-        "pixels": img_transform(cfg),
-        "goal": img_transform(cfg),
+    branch_counts = {"upper": 0, "lower": 0}
+    crossing_steps = []
+    for episode, start, chunk in zip(episodes, starts, chunks, strict=True):
+        positions = np.asarray(chunk["proprio"])
+        jump_steps = np.flatnonzero(
+            np.linalg.norm(np.diff(positions, axis=0), axis=1) > 20.0
+        )
+        if len(jump_steps) != 1:
+            raise ValueError(
+                "TwoRoom Teleport evaluation slice must contain exactly one "
+                f"teleport transition: episode={int(episode)} "
+                f"start={int(start)} jumps={jump_steps.tolist()}"
+            )
+        branch = "upper" if int(episode) % 2 == 0 else "lower"
+        branch_counts[branch] += 1
+        crossing_steps.append(int(jump_steps[0]))
+    return {
+        "verified_slices": len(chunks),
+        "branch_counts": branch_counts,
+        "crossing_steps_within_slice": crossing_steps,
     }
 
-    dataset = get_dataset(cfg, cfg.eval.dataset_name)
-    stats_dataset = dataset  # get_dataset(cfg, cfg.dataset.stats)
-    col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
-    ep_indices, _ = np.unique(stats_dataset.get_col_data(col_name), return_index=True)
 
-    process = {}
-    for col in cfg.dataset.keys_to_cache:
-        if col in ["pixels"]:
+def build_processors(dataset, keys):
+    processors = {}
+    for key in keys:
+        values = dataset.get_col_data(key)
+        if values.ndim == 1:
+            values = values[:, None]
+        values = values[np.isfinite(values).all(axis=1)]
+        scaler = preprocessing.StandardScaler().fit(values)
+        processors[key] = scaler
+        if key != "action":
+            processors[f"goal_{key}"] = scaler
+    return processors
+
+
+def available_epochs(run_dir: Path):
+    epochs = []
+    for path in run_dir.glob("weights_epoch_*.pt"):
+        match = re.fullmatch(r"weights_epoch_(\d+)\.pt", path.name)
+        if match:
+            epochs.append(int(match.group(1)))
+    return sorted(set(epochs))
+
+
+def resolve_epochs(run_dir: Path, spec: str):
+    available = available_epochs(run_dir)
+    if not available:
+        raise FileNotFoundError(f"No epoch checkpoints found in {run_dir}")
+    if spec.strip().lower() == "all":
+        return available
+
+    selected = []
+    for item in spec.split(","):
+        item = item.strip().lower()
+        if not item:
             continue
-        processor = preprocessing.StandardScaler()
-        col_data = stats_dataset.get_col_data(col)
-        col_data = col_data[~np.isnan(col_data).any(axis=1)]
-        processor.fit(col_data)
-        process[col] = processor
+        epoch = available[-1] if item == "last" else int(item)
+        if epoch not in available:
+            raise ValueError(f"Epoch {epoch} is unavailable; choices are {available}")
+        if epoch not in selected:
+            selected.append(epoch)
+    return selected
 
-        if col != "action":
-            process[f"goal_{col}"] = process[col]
 
-    policy = cfg.policy
+def completed_epochs(path: Path):
+    if not path.exists():
+        return set()
+    completed = set()
+    with path.open() as handle:
+        for line in handle:
+            if line.strip():
+                completed.add(int(json.loads(line)["epoch"]))
+    return completed
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = swm.wm.utils.load_pretrained(policy, cache_dir=cfg.cache_dir)
-    model = model.to(device)
-    model = model.eval()
+
+def read_rows(path: Path):
+    rows = {}
+    if path.exists():
+        with path.open() as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                rows[int(row["epoch"])] = row
+    return [rows[epoch] for epoch in sorted(rows)]
+
+
+def validate_resume_protocol(args, rows, result_path: Path) -> None:
+    if not rows:
+        return
+    required = {
+        "eval_input_noise_std",
+        "eval_input_noise_seed",
+        "eval_register_noise",
+        "eval_register_noise_seed",
+    }
+    missing = sorted(required.difference(rows[0]))
+    if missing:
+        raise RuntimeError(
+            f"Refusing to mix legacy clean-input results in {result_path}; "
+            f"missing metadata: {missing}. Use a new output directory."
+        )
+    for row in rows:
+        if int(row["eval_input_noise_seed"]) != args.eval_input_noise_seed:
+            raise RuntimeError(
+                f"Noise seed mismatch in {result_path}: "
+                f"stored={row['eval_input_noise_seed']} requested={args.eval_input_noise_seed}"
+            )
+        if bool(row["eval_register_noise"]) != bool(args.eval_register_noise):
+            raise RuntimeError(f"Register-noise mismatch in {result_path}")
+        if int(row["eval_register_noise_seed"]) != args.eval_register_noise_seed:
+            raise RuntimeError(f"Register-noise seed mismatch in {result_path}")
+        if args.eval_input_noise_std is not None and not np.isclose(
+            float(row["eval_input_noise_std"]), args.eval_input_noise_std
+        ):
+            raise RuntimeError(
+                f"Input-noise mismatch in {result_path}: "
+                f"stored={row['eval_input_noise_std']} "
+                f"requested={args.eval_input_noise_std}"
+            )
+
+
+def write_outputs(args, rows, output_dir: Path):
+    stem = f"cem_{args.cem_num_samples}_{args.cem_n_steps}_{args.cem_topk}"
+    csv_path = output_dir / f"{stem}_metrics.csv"
+    fields = [
+        "task",
+        "label",
+        "run_id",
+        "epoch",
+        "success_rate",
+        "evaluation_time",
+        "checkpoint",
+        "dataset",
+        "num_eval",
+        "seed",
+        "goal_offset_steps",
+        "eval_budget",
+        "plan_horizon",
+        "receding_horizon",
+        "action_block",
+        "cem_num_samples",
+        "cem_n_steps",
+        "cem_topk",
+        "cem_batch_size",
+        "cost_particles",
+        "cost_mode",
+        "rollout_mode",
+        "eval_input_noise_std",
+        "eval_input_noise_seed",
+        "eval_register_noise",
+        "eval_register_noise_seed",
+    ]
+    with csv_path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({key: row.get(key) for key in fields})
+
+    fig, ax = plt.subplots(figsize=(8, 4.6), dpi=180)
+    ax.plot(
+        [row["epoch"] for row in rows],
+        [row["success_rate"] for row in rows],
+        marker="o",
+        markersize=3.5,
+        linewidth=1.8,
+        label=rows[0]["label"],
+    )
+    ax.set_xlabel("Training epoch")
+    ax.set_ylabel("Success rate (%)")
+    ax.set_title(f"{TASKS[args.task]['title']} CEM evaluation over training")
+    ax.set_ylim(0, 100)
+    ax.grid(True, alpha=0.3)
+    ax.legend(frameon=False)
+    fig.tight_layout()
+    plot_path = output_dir / f"{stem}_success_by_epoch.png"
+    fig.savefig(plot_path)
+    plt.close(fig)
+    return csv_path, plot_path
+
+
+def serializable_metrics(metrics):
+    out = {}
+    for key, value in metrics.items():
+        if isinstance(value, np.ndarray):
+            out[key] = value.tolist()
+        elif isinstance(value, np.generic):
+            out[key] = value.item()
+        else:
+            out[key] = value
+    return out
+
+
+def install_average_sample_cost(model, num_particles: int, *, stochastic: bool) -> None:
+    """Average stochastic costs, reusing one cost for deterministic models."""
+    if num_particles < 1:
+        raise ValueError(f"cost_particles must be positive, got {num_particles}")
+    if num_particles == 1 or not stochastic:
+        if num_particles > 1:
+            print(
+                "deterministic particle equivalence: "
+                f"requested={num_particles} effective_unique_particles=1",
+                flush=True,
+            )
+        return
+
+    single_sample_get_cost = model.get_cost
+
+    def average_get_cost(self, info_dict: dict, action_candidates: torch.Tensor):
+        del self
+        cost_sum = None
+        output_dtype = None
+        for _ in range(num_particles):
+            particle_cost = single_sample_get_cost(info_dict, action_candidates)
+            output_dtype = particle_cost.dtype
+            particle_cost = particle_cost.float()
+            cost_sum = particle_cost if cost_sum is None else cost_sum + particle_cost
+        return (cost_sum / num_particles).to(dtype=output_dtype)
+
+    model.get_cost = types.MethodType(average_get_cost, model)
+
+
+def evaluate_checkpoint(
+    args, task_spec, dataset, processors, episodes, starts, checkpoint
+):
+    checkpoint_path = Path(args.cache_dir, "checkpoints", checkpoint)
+    model = load_nfwm(checkpoint_path)
+    if hasattr(model, "rollout_sample_prior"):
+        model.rollout_sample_prior = args.rollout_mode == "sample"
+    if hasattr(model, "rollout_prior_noise_scale"):
+        model.rollout_prior_noise_scale = 1.0
+    if hasattr(model, "planning_token_cost_mode"):
+        model.planning_token_cost_mode = args.cost_mode
+
+    if args.eval_input_noise_std is None:
+        eval_input_noise_std = float(getattr(model, "noise_std", 0.0))
+    else:
+        eval_input_noise_std = float(args.eval_input_noise_std)
+    if eval_input_noise_std < 0:
+        raise ValueError(
+            f"eval_input_noise_std must be non-negative, got {eval_input_noise_std}"
+        )
+    model.eval_register_noise = bool(args.eval_register_noise)
+    model.eval_register_noise_seed = int(args.eval_register_noise_seed)
+    model._eval_register_noise_cache = {}
+
+    pixel_transform = image_transform(
+        args.img_size,
+        args.image_preprocess,
+        noise_std=eval_input_noise_std,
+        noise_seed=args.eval_input_noise_seed,
+    )
+    goal_transform = image_transform(
+        args.img_size,
+        args.image_preprocess,
+        noise_std=eval_input_noise_std,
+        noise_seed=args.eval_input_noise_seed + 1,
+    )
+
+    model = model.to(args.device).eval()
     model.requires_grad_(False)
     model.interpolate_pos_encoding = True
-    config = swm.PlanConfig(**cfg.plan_config)
-    with open_dict(cfg):
-        cfg.solver.device = device
-    solver = hydra.utils.instantiate(cfg.solver, model=model)
-    policy = RecordingWorldModelPolicy(
-        solver=solver, config=config, process=process, transform=transform
+    install_average_sample_cost(
+        model,
+        args.cost_particles,
+        stochastic=args.rollout_mode == "sample",
     )
 
-    run_path = Path(
-        swm.data.utils.get_cache_dir(cfg.cache_dir, sub_folder="checkpoints"), cfg.policy
-    ).parent
-    eval_name = Path(cfg.output.filename).stem
-    results_path = run_path / "evaluations" / eval_name
-    environment_dir = results_path / "environment"
-
-    episode_len = get_episodes_length(dataset, ep_indices)
-    max_start_idx = episode_len - cfg.eval.goal_offset_steps - 1
-    max_start_idx_dict = {ep_id: max_start_idx[i] for i, ep_id in enumerate(ep_indices)}
-    # Map each dataset row episode id to its maximum valid start index.
-    col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
-    max_start_per_row = np.array(
-        [max_start_idx_dict[ep_id] for ep_id in dataset.get_col_data(col_name)]
+    plan_config = swm.PlanConfig(
+        horizon=args.plan_horizon,
+        receding_horizon=args.receding_horizon,
+        action_block=args.action_block,
+    )
+    solver = CEMSolver(
+        model=model,
+        batch_size=args.cem_batch_size,
+        num_samples=args.cem_num_samples,
+        var_scale=args.cem_var_scale,
+        n_steps=args.cem_n_steps,
+        topk=args.cem_topk,
+        device=args.device,
+        seed=args.seed,
+    )
+    policy = swm.policy.WorldModelPolicy(
+        solver=solver,
+        config=plan_config,
+        process=processors,
+        transform={"pixels": pixel_transform, "goal": goal_transform},
     )
 
-    valid_mask = dataset.get_col_data("step_idx") <= max_start_per_row
-    valid_indices = np.nonzero(valid_mask)[0]
-    print(valid_mask.sum(), "valid starting points found for evaluation.")
-
-    g = np.random.default_rng(cfg.seed)
-    random_episode_indices = g.choice(
-        len(valid_indices) - 1, size=cfg.eval.num_eval, replace=False
+    world_kwargs = dict(task_spec["world"])
+    world = swm.World(
+        **world_kwargs,
+        num_envs=args.num_eval,
+        max_episode_steps=2 * args.eval_budget,
+        image_shape=(224, 224),
     )
-
-    # sort increasingly to avoid issues with HDF5Dataset indexing
-    random_episode_indices = np.sort(valid_indices[random_episode_indices])
-
-    print(random_episode_indices)
-
-    eval_episodes = dataset.get_row_data(random_episode_indices)[col_name]
-    eval_start_idx = dataset.get_row_data(random_episode_indices)["step_idx"]
-
-    if len(eval_episodes) < cfg.eval.num_eval:
-        raise ValueError("Not enough episodes with sufficient length for evaluation.")
-
     world.set_policy(policy)
-
-    results_path.mkdir(parents=True, exist_ok=True)
-    environment_dir.mkdir(parents=True, exist_ok=True)
-
     start_time = time.time()
-    metrics = world.evaluate(
-        dataset=dataset,
-        start_steps=eval_start_idx.tolist(),
-        goal_offset=cfg.eval.goal_offset_steps,
-        eval_budget=cfg.eval.eval_budget,
-        episodes_idx=eval_episodes.tolist(),
-        callables=OmegaConf.to_container(cfg.eval.get("callables"), resolve=True),
-        video=environment_dir,
+    try:
+        metrics = world.evaluate(
+            dataset=dataset,
+            start_steps=starts.tolist(),
+            goal_offset=args.goal_offset_steps,
+            eval_budget=args.eval_budget,
+            episodes_idx=episodes.tolist(),
+            callables=task_spec["callables"],
+            video=None,
+        )
+    finally:
+        world.close()
+    return metrics, time.time() - start_time, eval_input_noise_std
+
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--task", required=True, choices=sorted(TASKS))
+    parser.add_argument("--cache-dir", required=True)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--epochs", default="all")
+    parser.add_argument("--dataset-name", default="")
+    parser.add_argument(
+        "--processor-dataset-name",
+        default="",
+        help="Optional full training dataset used to fit action/state scalers.",
     )
-    end_time = time.time()
+    parser.add_argument("--num-eval", type=int, default=50)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--eval-rows-file", default="")
+    parser.add_argument(
+        "--skip-teleport-slice-validation",
+        action="store_true",
+        help="Use for a synthetic paired eval dataset whose middle frames are unused.",
+    )
+    parser.add_argument("--img-size", type=int, default=96)
+    parser.add_argument(
+        "--image-preprocess", choices=["raw", "imagenet"], default="raw"
+    )
+    parser.add_argument("--goal-offset-steps", type=int, default=25)
+    parser.add_argument("--eval-budget", type=int, default=50)
+    parser.add_argument("--plan-horizon", type=int, default=5)
+    parser.add_argument("--receding-horizon", type=int, default=5)
+    parser.add_argument("--action-block", type=int, default=5)
+    parser.add_argument("--cem-num-samples", type=int, default=300)
+    parser.add_argument("--cem-n-steps", type=int, default=30)
+    parser.add_argument("--cem-topk", type=int, default=30)
+    parser.add_argument("--cem-var-scale", type=float, default=1.0)
+    parser.add_argument("--cem-batch-size", type=int, default=1)
+    parser.add_argument(
+        "--cost-particles",
+        type=int,
+        default=1,
+        help="Independent stochastic model rollouts averaged per CEM action candidate.",
+    )
+    parser.add_argument(
+        "--cost-mode",
+        choices=["all_tokens", "patches_only", "registers_only"],
+        default="all_tokens",
+    )
+    parser.add_argument("--rollout-mode", choices=["sample", "mu"], default="sample")
+    parser.add_argument(
+        "--eval-input-noise-std",
+        type=float,
+        default=None,
+        help=(
+            "Gaussian pixel noise used for NFWM observations and goals. "
+            "The default reads the training noise_std from each checkpoint."
+        ),
+    )
+    parser.add_argument("--eval-input-noise-seed", type=int, default=42017)
+    parser.add_argument(
+        "--eval-register-noise",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Match encoder register noise to training by default. "
+            "Use --no-eval-register-noise only for a clean-register diagnostic."
+        ),
+    )
+    parser.add_argument("--eval-register-noise-seed", type=int, default=42019)
+    parser.add_argument("--device", default="cuda")
+    return parser.parse_args()
 
-    imagination_dir = results_path / "imagination"
-    save_imagination_videos(policy, model, process, transform, imagination_dir, cfg)
-    
-    print(metrics)
-    print(f"standard_videos: {environment_dir}")
-    print(f"imagination_videos: {imagination_dir}")
 
-    results_path = results_path / cfg.output.filename
-    results_path.parent.mkdir(parents=True, exist_ok=True)
+def main():
+    args = parse_args()
+    torch.set_float32_matmul_precision("high")
+    if args.task == "tworoom_teleport":
+        register_tworoom_teleport_env()
+    task_spec = TASKS[args.task]
+    dataset_name = args.dataset_name or task_spec["dataset"]
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    result_path = output_dir / "results.jsonl"
 
-    with results_path.open("a") as f:
-        f.write("\n")  # separate from previous runs
+    dataset = swm.data.HDF5Dataset(
+        dataset_name,
+        keys_to_cache=task_spec["process_keys"],
+        cache_dir=args.cache_dir,
+    )
+    processor_dataset = dataset
+    if args.processor_dataset_name:
+        processor_dataset = swm.data.HDF5Dataset(
+            args.processor_dataset_name,
+            keys_to_cache=task_spec["process_keys"],
+            cache_dir=args.cache_dir,
+        )
+    processors = build_processors(processor_dataset, task_spec["process_keys"])
+    if args.eval_rows_file:
+        selected_rows, episodes, starts = load_eval_subset(
+            dataset,
+            args.eval_rows_file,
+            args.num_eval,
+            args.goal_offset_steps,
+        )
+    else:
+        selected_rows, episodes, starts = build_eval_subset(
+            dataset, args.num_eval, args.goal_offset_steps, args.seed
+        )
+    teleport_validation = None
+    if args.task == "tworoom_teleport" and not args.skip_teleport_slice_validation:
+        teleport_validation = validate_teleport_eval_subset(
+            dataset, episodes, starts, args.goal_offset_steps
+        )
+    run_dir = Path(args.cache_dir, "checkpoints", args.run_id)
+    epochs = resolve_epochs(run_dir, args.epochs)
+    done = completed_epochs(result_path)
+    validate_resume_protocol(args, read_rows(result_path), result_path)
 
-        f.write("==== CONFIG ====\n")
-        f.write(OmegaConf.to_yaml(cfg))
-        f.write("\n")
+    print(f"task={args.task} run={args.run_id} epochs={epochs}", flush=True)
+    print(f"dataset={dataset_name} selected_rows={selected_rows.tolist()}", flush=True)
+    if teleport_validation is not None:
+        print(f"teleport_validation={teleport_validation}", flush=True)
+    print(
+        "eval_setting=",
+        {
+            "num_eval": args.num_eval,
+            "seed": args.seed,
+            "goal_offset": args.goal_offset_steps,
+            "eval_budget": args.eval_budget,
+            "plan": [args.plan_horizon, args.receding_horizon, args.action_block],
+            "cem": [args.cem_num_samples, args.cem_n_steps, args.cem_topk],
+            "cem_batch_size": args.cem_batch_size,
+            "cost_particles": args.cost_particles,
+            "img_size": args.img_size,
+            "image_preprocess": args.image_preprocess,
+            "cost_mode": args.cost_mode,
+            "rollout_mode": args.rollout_mode,
+            "eval_input_noise_std": (
+                "checkpoint_training_noise"
+                if args.eval_input_noise_std is None
+                else args.eval_input_noise_std
+            ),
+            "eval_input_noise_seed": args.eval_input_noise_seed,
+            "eval_register_noise": args.eval_register_noise,
+            "eval_register_noise_seed": args.eval_register_noise_seed,
+            "eval_rows_file": args.eval_rows_file or None,
+            "processor_dataset_name": args.processor_dataset_name or dataset_name,
+            "skip_teleport_slice_validation": args.skip_teleport_slice_validation,
+        },
+        flush=True,
+    )
 
-        f.write("==== RESULTS ====\n")
-        f.write(f"metrics: {metrics}\n")
-        f.write(f"evaluation_time: {end_time - start_time} seconds\n")
-        f.write(f"standard_videos: {environment_dir}\n")
-        f.write(f"imagination_videos: {imagination_dir}\n")
+    for epoch in epochs:
+        if epoch in done:
+            print(f"skip_existing epoch={epoch}", flush=True)
+            continue
+        checkpoint = f"{args.run_id}/weights_epoch_{epoch}.pt"
+        print(f"eval_start epoch={epoch} checkpoint={checkpoint}", flush=True)
+        metrics, elapsed, eval_input_noise_std = evaluate_checkpoint(
+            args,
+            task_spec,
+            dataset,
+            processors,
+            episodes,
+            starts,
+            checkpoint,
+        )
+        serial_metrics = serializable_metrics(metrics)
+        row = {
+            "task": args.task,
+            "label": args.label,
+            "run_id": args.run_id,
+            "epoch": epoch,
+            "success_rate": float(serial_metrics["success_rate"]),
+            "evaluation_time": float(elapsed),
+            "checkpoint": checkpoint,
+            "dataset": dataset_name,
+            "num_eval": args.num_eval,
+            "seed": args.seed,
+            "goal_offset_steps": args.goal_offset_steps,
+            "eval_budget": args.eval_budget,
+            "plan_horizon": args.plan_horizon,
+            "receding_horizon": args.receding_horizon,
+            "action_block": args.action_block,
+            "cem_num_samples": args.cem_num_samples,
+            "cem_n_steps": args.cem_n_steps,
+            "cem_topk": args.cem_topk,
+            "cem_batch_size": args.cem_batch_size,
+            "cost_particles": args.cost_particles,
+            "cost_mode": args.cost_mode,
+            "rollout_mode": args.rollout_mode,
+            "eval_input_noise_std": eval_input_noise_std,
+            "eval_input_noise_seed": args.eval_input_noise_seed,
+            "eval_register_noise": bool(args.eval_register_noise),
+            "eval_register_noise_seed": args.eval_register_noise_seed,
+            "episode_successes": serial_metrics.get("episode_successes"),
+            "eval_rows": selected_rows.tolist(),
+        }
+        with result_path.open("a") as handle:
+            handle.write(json.dumps(row) + "\n")
+        rows = read_rows(result_path)
+        csv_path, plot_path = write_outputs(args, rows, output_dir)
+        print(
+            f"eval_done epoch={epoch} success_rate={row['success_rate']} "
+            f"elapsed={elapsed:.1f}s plot={plot_path}",
+            flush=True,
+        )
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    rows = read_rows(result_path)
+    csv_path, plot_path = write_outputs(args, rows, output_dir)
+    print(f"final_csv={csv_path}", flush=True)
+    print(f"final_plot={plot_path}", flush=True)
 
 
 if __name__ == "__main__":
-    run()
+    main()

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 
 import torch
 import torch.nn.functional as F
-from einops import rearrange
+from einops import rearrange, repeat
 from torch import nn
 
 
@@ -42,8 +43,56 @@ class PermutationFlip(Permutation):
         return x.flip(dims=[dim])
 
 
+class PermutationIndex(Permutation):
+    def __init__(self, order: torch.Tensor | list[int] | tuple[int, ...]):
+        super().__init__()
+        order = torch.as_tensor(order, dtype=torch.long)
+        inverse_order = torch.empty_like(order)
+        inverse_order[order] = torch.arange(order.numel(), dtype=torch.long)
+        self.register_buffer("order", order)
+        self.register_buffer("inverse_order", inverse_order)
+
+    def forward(
+        self, x: torch.Tensor, dim: int = 1, inverse: bool = False
+    ) -> torch.Tensor:
+        index = self.inverse_order if inverse else self.order
+        return x.index_select(dim, index.to(x.device))
+
+
+def scan_order_indices(num_patches: int, scan_order: str) -> list[int]:
+    aliases = {
+        "raster": "row_major_alt",
+        "row_major": "row_major_alt",
+        "row-major": "row_major_alt",
+        "column": "column_major_alt",
+        "col_major": "column_major_alt",
+        "column_major": "column_major_alt",
+        "column-major": "column_major_alt",
+        "bottom_up": "bottom_up_row_major_alt",
+        "bottom-up": "bottom_up_row_major_alt",
+        "bottom_up_row_major": "bottom_up_row_major_alt",
+        "bottom-up-row-major": "bottom_up_row_major_alt",
+    }
+    scan_order = aliases.get(str(scan_order).lower(), str(scan_order).lower())
+    grid = int(round(math.sqrt(num_patches)))
+    if grid * grid != num_patches:
+        raise ValueError(f"scan_order={scan_order} requires a square patch grid")
+    if scan_order == "row_major_alt":
+        return list(range(num_patches))
+    if scan_order == "column_major_alt":
+        return [r * grid + c for c in range(grid) for r in range(grid)]
+    if scan_order == "bottom_up_row_major_alt":
+        return [r * grid + c for r in range(grid - 1, -1, -1) for c in range(grid)]
+    raise ValueError(
+        f"Unknown scan_order={scan_order}. Use row_major_alt, column_major_alt, "
+        "or bottom_up_row_major_alt."
+    )
+
+
 class MaskedAttention(nn.Module):
-    def __init__(self, dim: int, heads: int = 8, dim_head: int = 64, dropout: float = 0.0):
+    def __init__(
+        self, dim: int, heads: int = 8, dim_head: int = 64, dropout: float = 0.0
+    ):
         super().__init__()
         inner_dim = heads * dim_head
         self.heads = heads
@@ -52,11 +101,11 @@ class MaskedAttention(nn.Module):
         self.to_qkv = nn.Linear(dim, inner_dim * 3, bias=False)
         self.to_out = nn.Sequential(nn.Linear(inner_dim, dim), nn.Dropout(dropout))
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
         qkv = self.to_qkv(x).chunk(3, dim=-1)
-        q, k, v = (
-            rearrange(t, "b n (h d) -> b h n d", h=self.heads) for t in qkv
-        )
+        q, k, v = (rearrange(t, "b n (h d) -> b h n d", h=self.heads) for t in qkv)
         drop = self.dropout if self.training else 0.0
         out = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, dropout_p=drop, scale=self.dim_head**-0.5
@@ -90,12 +139,16 @@ class MaskedBlock(nn.Module):
         dropout: float = 0.0,
     ):
         super().__init__()
-        self.attn = MaskedAttention(dim, heads=heads, dim_head=dim_head, dropout=dropout)
+        self.attn = MaskedAttention(
+            dim, heads=heads, dim_head=dim_head, dropout=dropout
+        )
         self.mlp = FeedForward(dim, mlp_dim, dropout=dropout)
         self.norm1 = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
         self.norm2 = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
         x = x + self.attn(self.norm1(x), mask)
         x = x + self.mlp(self.norm2(x))
         return x
@@ -111,7 +164,9 @@ class MaskedConditionalBlock(nn.Module):
         dropout: float = 0.0,
     ):
         super().__init__()
-        self.attn = MaskedAttention(dim, heads=heads, dim_head=dim_head, dropout=dropout)
+        self.attn = MaskedAttention(
+            dim, heads=heads, dim_head=dim_head, dropout=dropout
+        )
         self.mlp = FeedForward(dim, mlp_dim, dropout=dropout)
         self.norm1 = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
         self.norm2 = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
@@ -248,17 +303,63 @@ class InvertiblePatchEncoder(nn.Module):
         soft_clip: float = 0.0,
         use_softplus_scale: bool = False,
         sigma_min: float = 0.0,
+        scan_order: str = "row_major_alt",
+        num_register_tokens: int = 8,
+        register_position: str = "append",
+        register_tokens_learnable: bool = False,
+        register_noise_std: float = 0.05,
+        register_noise_temporal_shared: bool = False,
     ):
         super().__init__()
         if image_size % patch_size != 0:
             raise ValueError("image_size must be divisible by patch_size")
+        if int(num_register_tokens) <= 0:
+            raise ValueError("NFWM requires at least one register token")
         self.image_size = image_size
         self.patch_size = patch_size
         self.in_channels = in_channels
         self.patch_dim = in_channels * patch_size**2
-        self.num_patches = (image_size // patch_size) ** 2
+        self.image_num_patches = (image_size // patch_size) ** 2
+        self.num_register_tokens = int(num_register_tokens)
+        self.num_patches = self.image_num_patches + self.num_register_tokens
+        self.scan_order = str(scan_order)
+        self.register_position = str(register_position).lower()
+        self.register_tokens_learnable = bool(register_tokens_learnable)
+        self.register_noise_std = float(register_noise_std)
+        self.register_noise_temporal_shared = bool(register_noise_temporal_shared)
+        if self.register_noise_std < 0:
+            raise ValueError("register_noise_std must be non-negative")
+        if self.register_position not in {"append", "front", "prepend"}:
+            raise ValueError("register_position must be append, front, or prepend")
+        if self.register_tokens_learnable:
+            self.register_tokens = nn.Parameter(
+                torch.randn(1, self.num_register_tokens, self.patch_dim) * 1e-2
+            )
+        else:
+            self.register_buffer(
+                "register_tokens",
+                torch.zeros(1, self.num_register_tokens, self.patch_dim),
+            )
 
-        permutations = [PermutationIdentity(), PermutationFlip()]
+        image_order = scan_order_indices(self.image_num_patches, self.scan_order)
+        register_order = list(
+            range(
+                self.image_num_patches,
+                self.image_num_patches + self.num_register_tokens,
+            )
+        )
+        order = (
+            register_order + image_order
+            if self.register_position in {"front", "prepend"}
+            else image_order + register_order
+        )
+        if order == list(range(self.num_patches)):
+            permutations = [PermutationIdentity(), PermutationFlip()]
+        else:
+            permutations = [
+                PermutationIndex(order),
+                PermutationIndex(list(reversed(order))),
+            ]
         self.blocks = nn.ModuleList(
             [
                 AutoregressiveFlowBlock(
@@ -280,9 +381,45 @@ class InvertiblePatchEncoder(nn.Module):
         )
 
     def patchify(self, x: torch.Tensor) -> torch.Tensor:
-        return F.unfold(x, kernel_size=self.patch_size, stride=self.patch_size).transpose(
-            1, 2
-        )
+        return F.unfold(
+            x, kernel_size=self.patch_size, stride=self.patch_size
+        ).transpose(1, 2)
+
+    def add_register_tokens(
+        self,
+        patches: torch.Tensor,
+        *,
+        use_noise: bool = False,
+        register_noise: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        registers = self.register_tokens.expand(patches.size(0), -1, -1)
+        if use_noise and self.register_noise_std > 0:
+            if register_noise is None:
+                register_noise = torch.randn_like(registers)
+            elif register_noise.shape != registers.shape:
+                raise ValueError(
+                    "register_noise must match expanded register shape "
+                    f"{tuple(registers.shape)}, got {tuple(register_noise.shape)}"
+                )
+            registers = registers + self.register_noise_std * register_noise.to(
+                device=registers.device,
+                dtype=registers.dtype,
+            )
+        if self.register_position in {"front", "prepend"}:
+            return torch.cat([registers, patches], dim=1)
+        return torch.cat([patches, registers], dim=1)
+
+    def image_patches_from_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
+        if self.register_position in {"front", "prepend"}:
+            start = self.num_register_tokens
+            return tokens[..., start : start + self.image_num_patches, :]
+        return tokens[..., : self.image_num_patches, :]
+
+    def register_tokens_from_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
+        if self.register_position in {"front", "prepend"}:
+            return tokens[..., : self.num_register_tokens, :]
+        start = self.image_num_patches
+        return tokens[..., start : start + self.num_register_tokens, :]
 
     def unpatchify(self, x: torch.Tensor) -> torch.Tensor:
         x = x.transpose(1, 2)
@@ -293,7 +430,13 @@ class InvertiblePatchEncoder(nn.Module):
             stride=self.patch_size,
         )
 
-    def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor | list[torch.Tensor]]:
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        use_register_noise: bool = False,
+        register_noise: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor | list[torch.Tensor]]:
         if x.ndim != 4:
             raise ValueError(f"Expected image tensor of shape (B,C,H,W), got {x.shape}")
         if x.shape[-2:] != (self.image_size, self.image_size):
@@ -301,7 +444,11 @@ class InvertiblePatchEncoder(nn.Module):
                 f"Expected {self.image_size}x{self.image_size} images, got {x.shape[-2:]}"
             )
 
-        z = self.patchify(x)
+        z = self.add_register_tokens(
+            self.patchify(x),
+            use_noise=use_register_noise,
+            register_noise=register_noise,
+        )
         outputs = []
         logdets = []
         for block in self.blocks:
@@ -310,13 +457,18 @@ class InvertiblePatchEncoder(nn.Module):
             logdets.append(logdet)
 
         total_logdet = sum(ld.sum(dim=(1, 2)) for ld in logdets)
-        return {"emb": z, "logdet": total_logdet, "outputs": outputs, "logdets": logdets}
+        return {
+            "emb": z,
+            "logdet": total_logdet,
+            "outputs": outputs,
+            "logdets": logdets,
+        }
 
     def reverse(self, z: torch.Tensor) -> torch.Tensor:
         x = z
         for block in reversed(self.blocks):
             x = block.reverse(x)
-        return self.unpatchify(x)
+        return self.unpatchify(self.image_patches_from_tokens(x))
 
 
 class PatchARPredictor(nn.Module):
@@ -340,23 +492,34 @@ class PatchARPredictor(nn.Module):
         emb_dropout: float = 0.0,
         fixed_prior_sigma_eq_1: bool = True,
         sigma_floor: float = 1e-4,
+        num_register_tokens: int = 8,
     ):
         super().__init__()
         if image_size % patch_size != 0:
             raise ValueError("image_size must be divisible by patch_size")
         self.num_frames = num_frames
-        self.num_patches = (image_size // patch_size) ** 2
+        self.image_num_patches = (image_size // patch_size) ** 2
+        self.num_register_tokens = int(num_register_tokens)
+        if self.num_register_tokens <= 0:
+            raise ValueError("NFWM predictor requires register tokens")
+        self.num_patches = self.image_num_patches + self.num_register_tokens
         self.output_dim = output_dim or input_dim
         self.fixed_prior_sigma_eq_1 = fixed_prior_sigma_eq_1
         self.sigma_floor = sigma_floor
 
         self.input_proj = (
-            nn.Linear(input_dim, hidden_dim) if input_dim != hidden_dim else nn.Identity()
+            nn.Linear(input_dim, hidden_dim)
+            if input_dim != hidden_dim
+            else nn.Identity()
         )
         self.action_proj = (
-            nn.Linear(input_dim, hidden_dim) if input_dim != hidden_dim else nn.Identity()
+            nn.Linear(input_dim, hidden_dim)
+            if input_dim != hidden_dim
+            else nn.Identity()
         )
-        self.patch_pos = nn.Parameter(torch.randn(1, 1, self.num_patches, hidden_dim) * 1e-2)
+        self.patch_pos = nn.Parameter(
+            torch.randn(1, 1, self.num_patches, hidden_dim) * 1e-2
+        )
         self.time_pos = nn.Parameter(torch.randn(1, num_frames, 1, hidden_dim) * 1e-2)
         self.dropout = nn.Dropout(emb_dropout)
         self.blocks = nn.ModuleList(
@@ -411,30 +574,10 @@ class PatchARPredictor(nn.Module):
         if self.fixed_prior_sigma_eq_1:
             return {"mu": mu}
 
-        sigma = F.softplus(self.sigma_out(h).float() + INV_SOFTPLUS_1) + self.sigma_floor
-        return {"mu": mu, "sigma": sigma.to(mu.dtype)}
-
-
-class TemporalAggHead(nn.Module):
-    """Small readout head used by agg temporal-straightening."""
-
-    def __init__(
-        self,
-        input_dim: int,
-        hidden_dim: int = 512,
-        output_dim: int = 128,
-        dropout: float = 0.0,
-    ):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(input_dim, hidden_dim),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim, output_dim),
+        sigma = (
+            F.softplus(self.sigma_out(h).float() + INV_SOFTPLUS_1) + self.sigma_floor
         )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+        return {"mu": mu, "sigma": sigma.to(mu.dtype)}
 
 
 class InverseDynamicsHead(nn.Module):
@@ -465,16 +608,9 @@ class NFWM(nn.Module):
         encoder: nn.Module,
         predictor: nn.Module,
         action_encoder: nn.Module,
-        noise_std: float = 0.01,
+        noise_std: float = 0.05,
         fixed_prior_sigma_eq_1: bool = True,
-        temporal_agg_enabled: bool = False,
-        temporal_agg_hidden_dim: int = 512,
-        temporal_agg_output_dim: int = 128,
-        temporal_agg_dropout: float = 0.0,
-        inverse_dynamics_enabled: bool = False,
-        inverse_dynamics_pool: str = "flatten",
-        inverse_dynamics_input_mode: str = "delta",
-        inverse_dynamics_hidden_dim: int = 256,
+        inverse_dynamics_hidden_dim: int = 128,
         inverse_dynamics_action_dim: int = 192,
         inverse_dynamics_dropout: float = 0.0,
     ):
@@ -482,54 +618,26 @@ class NFWM(nn.Module):
         self.encoder = encoder
         self.predictor = predictor
         self.action_encoder = action_encoder
-        self.noise_std = noise_std
-        self.fixed_prior_sigma_eq_1 = fixed_prior_sigma_eq_1
+        self.noise_std = float(noise_std)
+        self.fixed_prior_sigma_eq_1 = bool(fixed_prior_sigma_eq_1)
+        self.rollout_sample_prior = True
+        self.rollout_sample_register_tokens = True
+        self.rollout_prior_noise_scale = 1.0
+        self.planning_token_cost_mode = "all_tokens"
         latent_num_patches = int(getattr(encoder, "num_patches", 1))
         latent_patch_dim = int(getattr(encoder, "patch_dim", 1))
         latent_dim = latent_num_patches * latent_patch_dim
         self.prior_loss_normalizer_dim = latent_dim
         self.logdet_loss_normalizer_dim = latent_dim
-
-        self.temporal_agg_head = None
-        if temporal_agg_enabled:
-            self.temporal_agg_head = TemporalAggHead(
-                input_dim=latent_dim,
-                hidden_dim=int(temporal_agg_hidden_dim),
-                output_dim=int(temporal_agg_output_dim),
-                dropout=float(temporal_agg_dropout),
-            )
-
-        self.inverse_dynamics_pool = str(inverse_dynamics_pool).lower()
-        self.inverse_dynamics_input_mode = str(inverse_dynamics_input_mode).lower()
-        self.inverse_dynamics_head = None
-        if inverse_dynamics_enabled:
-            if self.inverse_dynamics_pool in {"flatten", "flat"}:
-                inv_feature_dim = latent_dim
-            elif self.inverse_dynamics_pool in {"mean", "avg"}:
-                inv_feature_dim = latent_patch_dim
-            else:
-                raise ValueError("inverse_dynamics_pool must be 'flatten' or 'mean'")
-
-            if self.inverse_dynamics_input_mode in {"delta", "diff"}:
-                inv_input_dim = inv_feature_dim
-            elif self.inverse_dynamics_input_mode in {"concat", "full"}:
-                inv_input_dim = 3 * inv_feature_dim
-            else:
-                raise ValueError(
-                    "inverse_dynamics_input_mode must be 'delta' or 'concat'"
-                )
-
-            self.inverse_dynamics_head = InverseDynamicsHead(
-                input_dim=inv_input_dim,
-                hidden_dim=int(inverse_dynamics_hidden_dim),
-                output_dim=int(inverse_dynamics_action_dim),
-                dropout=float(inverse_dynamics_dropout),
-            )
-
-    def temporal_agg(self, x: torch.Tensor) -> torch.Tensor:
-        if self.temporal_agg_head is None:
-            raise RuntimeError("temporal_agg_head is not enabled")
-        return self.temporal_agg_head(x)
+        num_registers = int(getattr(encoder, "num_register_tokens", 0))
+        if num_registers <= 0:
+            raise ValueError("NFWM inverse dynamics requires encoder register tokens")
+        self.inverse_dynamics_head = InverseDynamicsHead(
+            input_dim=num_registers * latent_patch_dim,
+            hidden_dim=int(inverse_dynamics_hidden_dim),
+            output_dim=int(inverse_dynamics_action_dim),
+            dropout=float(inverse_dynamics_dropout),
+        )
 
     def inverse_dynamics(
         self,
@@ -537,28 +645,21 @@ class NFWM(nn.Module):
         u_tp1: torch.Tensor,
         return_stats: bool = False,
     ) -> torch.Tensor:
-        if self.inverse_dynamics_head is None:
-            raise RuntimeError("inverse dynamics head is not enabled")
-
         q_t = self._inverse_dynamics_readout(u_t)
         q_tp1 = self._inverse_dynamics_readout(u_tp1)
         q_delta = q_tp1 - q_t
-        if self.inverse_dynamics_input_mode in {"concat", "full"}:
-            inv_input = torch.cat([q_t, q_tp1, q_delta], dim=-1)
-        else:
-            inv_input = q_delta
-        pred = self.inverse_dynamics_head(inv_input)
+        pred = self.inverse_dynamics_head(q_delta)
         if not return_stats:
             return pred
-        return pred, {"q_t": q_t, "q_tp1": q_tp1, "q_delta": q_delta}
+        return pred, {
+            "q_t": q_t,
+            "q_tp1": q_tp1,
+            "q_delta": q_delta,
+            "input_is_delta": q_delta.new_ones(()),
+        }
 
     def _inverse_dynamics_readout(self, u: torch.Tensor) -> torch.Tensor:
-        if self.inverse_dynamics_pool in {"flatten", "flat"}:
-            q = u.float().flatten(start_dim=2)
-        elif self.inverse_dynamics_pool in {"mean", "avg"}:
-            q = u.float().mean(dim=-2)
-        else:
-            raise ValueError(f"Unknown inverse_dynamics_pool={self.inverse_dynamics_pool}")
+        q = self.encoder.register_tokens_from_tokens(u).float().flatten(start_dim=2)
         return F.layer_norm(q, q.shape[-1:])
 
     def encode(self, info: dict, force_noise: bool | None = None) -> dict:
@@ -569,13 +670,36 @@ class NFWM(nn.Module):
         if pixels.ndim != 5:
             raise ValueError(f"Expected pixels as (B,T,C,H,W), got {pixels.shape}")
 
-        b = pixels.size(0)
+        b, t = pixels.shape[:2]
         pixels = rearrange(pixels, "b t ... -> (b t) ...")
         use_noise = self.training if force_noise is None else force_noise
         if use_noise and self.noise_std > 0:
             pixels = pixels + self.noise_std * torch.randn_like(pixels)
 
-        enc = self.encoder(pixels)
+        deterministic_eval_noise = not self.training and bool(
+            getattr(self, "eval_register_noise", False)
+        )
+        use_register_noise = use_noise or deterministic_eval_noise
+        register_noise = None
+        if use_register_noise and deterministic_eval_noise:
+            register_noise = self._deterministic_eval_register_noise(
+                pixels, batch_size=b, time_size=t
+            )
+        elif use_register_noise and self.encoder.register_noise_temporal_shared:
+            register_noise = torch.randn(
+                b,
+                self.encoder.num_register_tokens,
+                self.encoder.patch_dim,
+                device=pixels.device,
+                dtype=pixels.dtype,
+            )
+            register_noise = repeat(register_noise, "b n d -> (b t) n d", t=t)
+
+        enc = self.encoder(
+            pixels,
+            use_register_noise=use_register_noise,
+            register_noise=register_noise,
+        )
         emb = rearrange(enc["emb"], "(b t) n d -> b t n d", b=b)
         logdet = rearrange(enc["logdet"], "(b t) -> b t", b=b)
         info["emb"] = emb[:, 0] if squeezed_time else emb
@@ -587,7 +711,66 @@ class NFWM(nn.Module):
 
         return info
 
-    def predict(self, emb: torch.Tensor, act_emb: torch.Tensor) -> dict[str, torch.Tensor]:
+    def _deterministic_eval_register_noise(
+        self,
+        pixels: torch.Tensor,
+        *,
+        batch_size: int,
+        time_size: int,
+    ) -> torch.Tensor:
+        cache = getattr(self, "_eval_register_noise_cache", None)
+        if cache is None:
+            cache = {}
+            self._eval_register_noise_cache = cache
+        pixels_cpu = pixels.detach().to(device="cpu").contiguous()
+        digest = hashlib.blake2b(
+            pixels_cpu.numpy().tobytes(),
+            digest_size=8,
+            person=b"nfwm-reg-noise",
+        ).digest()
+        base_seed = int(getattr(self, "eval_register_noise_seed", 42019))
+        temporal_shared = self.encoder.register_noise_temporal_shared
+        key = (
+            digest,
+            tuple(pixels.shape),
+            str(pixels.dtype),
+            str(pixels.device),
+            base_seed,
+            temporal_shared,
+        )
+        if key in cache:
+            return cache[key]
+
+        noise_seed = (base_seed ^ int.from_bytes(digest, "little")) & ((1 << 63) - 1)
+        generator = torch.Generator(device="cpu").manual_seed(noise_seed)
+        if temporal_shared:
+            noise = torch.randn(
+                batch_size,
+                self.encoder.num_register_tokens,
+                self.encoder.patch_dim,
+                generator=generator,
+                dtype=torch.float32,
+                device="cpu",
+            )
+            noise = repeat(noise, "b n d -> (b t) n d", t=time_size)
+        else:
+            noise = torch.randn(
+                batch_size * time_size,
+                self.encoder.num_register_tokens,
+                self.encoder.patch_dim,
+                generator=generator,
+                dtype=torch.float32,
+                device="cpu",
+            )
+        noise = noise.to(device=pixels.device, dtype=pixels.dtype)
+        if len(cache) >= 256:
+            cache.clear()
+        cache[key] = noise
+        return noise
+
+    def predict(
+        self, emb: torch.Tensor, act_emb: torch.Tensor
+    ) -> dict[str, torch.Tensor]:
         return self.predictor(emb, act_emb)
 
     def prior_nll(
@@ -604,6 +787,33 @@ class NFWM(nn.Module):
     ####################
     ## Inference only ##
     ####################
+
+    def _sample_prior(
+        self, prior: dict[str, torch.Tensor]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mu = prior["mu"][:, -1:]
+        if not self.rollout_sample_prior:
+            return mu, mu
+        sigma = (
+            prior["sigma"][:, -1:]
+            if not self.fixed_prior_sigma_eq_1 and "sigma" in prior
+            else torch.ones_like(mu)
+        )
+        generator = getattr(self, "rollout_prior_generator", None)
+        eps = torch.randn(
+            mu.shape,
+            device=mu.device,
+            dtype=mu.dtype,
+            generator=generator,
+        )
+        if not self.rollout_sample_register_tokens:
+            eps = eps.clone()
+            if self.encoder.register_position in {"front", "prepend"}:
+                eps[..., : self.encoder.num_register_tokens, :] = 0
+            else:
+                start = self.encoder.image_num_patches
+                eps[..., start : start + self.encoder.num_register_tokens, :] = 0
+        return mu + self.rollout_prior_noise_scale * sigma * eps, mu
 
     def rollout(
         self,
@@ -626,13 +836,15 @@ class NFWM(nn.Module):
         emb = rearrange(emb, "b s ... -> (b s) ...").clone()
         act = rearrange(act_0, "b s ... -> (b s) ...")
         act_future = rearrange(act_future, "b s ... -> (b s) ...")
+        mu_emb = []
 
         for step in range(n_steps):
             act_emb = self.action_encoder(act)
             emb_trunc = emb[:, -history_size:]
             act_trunc = act_emb[:, -history_size:]
-            pred = self.predict(emb_trunc, act_trunc)["mu"][:, -1:]
+            pred, pred_mu = self._sample_prior(self.predict(emb_trunc, act_trunc))
             emb = torch.cat([emb, pred], dim=1)
+            mu_emb.append(pred_mu)
 
             next_act = act_future[:, step : step + 1]
             act = torch.cat([act, next_act], dim=1)
@@ -640,21 +852,33 @@ class NFWM(nn.Module):
         act_emb = self.action_encoder(act)
         emb_trunc = emb[:, -history_size:]
         act_trunc = act_emb[:, -history_size:]
-        pred = self.predict(emb_trunc, act_trunc)["mu"][:, -1:]
+        pred, pred_mu = self._sample_prior(self.predict(emb_trunc, act_trunc))
         emb = torch.cat([emb, pred], dim=1)
+        mu_emb.append(pred_mu)
 
         info["predicted_emb"] = rearrange(emb, "(b s) ... -> b s ...", b=b, s=s)
+        mu_with_init = torch.cat([emb[:, :1], *mu_emb], dim=1)
+        info["predicted_mu_emb"] = rearrange(
+            mu_with_init, "(b s) ... -> b s ...", b=b, s=s
+        )
         return info
 
     def criterion(self, info_dict: dict):
         pred_emb = info_dict["predicted_emb"]
         goal_emb = info_dict["goal_emb"]
-        if goal_emb.ndim == pred_emb.ndim - 2:
-            goal_emb = goal_emb.unsqueeze(1).unsqueeze(1)
-        elif goal_emb.ndim == pred_emb.ndim - 1:
+        while goal_emb.ndim < pred_emb.ndim:
             goal_emb = goal_emb.unsqueeze(1)
-        goal_last = goal_emb[:, :, -1:]
-        goal_last = goal_last.expand_as(pred_emb)
+        goal_last = goal_emb.select(dim=-3, index=goal_emb.size(-3) - 1)
+        cost_mode = str(self.planning_token_cost_mode).lower()
+        if cost_mode in {"patch", "patches", "patches_only", "image_patches"}:
+            pred_emb = self.encoder.image_patches_from_tokens(pred_emb)
+            goal_last = self.encoder.image_patches_from_tokens(goal_last)
+        elif cost_mode in {"register", "registers", "register_only", "registers_only"}:
+            pred_emb = self.encoder.register_tokens_from_tokens(pred_emb)
+            goal_last = self.encoder.register_tokens_from_tokens(goal_last)
+        elif cost_mode not in {"all", "all_tokens", "full"}:
+            raise ValueError(f"Unknown planning_token_cost_mode={cost_mode}")
+        goal_last = goal_last.unsqueeze(-3).expand_as(pred_emb)
         return F.mse_loss(
             pred_emb[:, :, -1:],
             goal_last[:, :, -1:].detach(),
@@ -666,8 +890,7 @@ class NFWM(nn.Module):
 
         device = next(self.parameters()).device
         work = {
-            k: v.to(device) if torch.is_tensor(v) else v
-            for k, v in info_dict.items()
+            k: v.to(device) if torch.is_tensor(v) else v for k, v in info_dict.items()
         }
 
         goal = {k: v[:, 0] for k, v in work.items() if torch.is_tensor(v)}

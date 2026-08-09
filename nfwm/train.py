@@ -12,6 +12,7 @@ from lightning.pytorch.loggers import WandbLogger
 from omegaconf import OmegaConf, open_dict
 
 from utils import (
+    NFWMRolloutVizCallback,
     SaveCkptCallback,
     get_column_normalizer,
     get_img_preprocessor,
@@ -19,43 +20,46 @@ from utils import (
 )
 
 
-def agg_temporal_straightening_loss(
-    features: torch.Tensor,
-    agg_head,
-    eps: float = 1e-6,
-    step_thresh: float = 1e-6,
-):
-    if features.size(1) < 3:
-        loss = features.new_zeros(())
-        stats = {
-            "cosine": features.new_zeros(()),
-            "q_std": features.new_zeros(()),
-            "velocity_norm": features.new_zeros(()),
-        }
-        return loss, stats
+def _resolve_checkpoint_path(path: str) -> Path:
+    checkpoint = Path(path).expanduser()
+    if checkpoint.is_absolute():
+        return checkpoint
+    return Path(swm.data.utils.get_cache_dir(sub_folder="checkpoints")) / checkpoint
 
-    flat = features.float().flatten(start_dim=2)
-    flat = F.layer_norm(flat, flat.shape[-1:])
-    q = agg_head(flat)
-    q = F.layer_norm(q.float(), q.shape[-1:])
 
-    v1 = q[:, 1:-1] - q[:, :-2]
-    v2 = q[:, 2:] - q[:, 1:-1]
-    cos = F.cosine_similarity(v1, v2, dim=-1, eps=eps)
-    loss = 1.0 - cos
-    if step_thresh > 0:
-        mask = (v1.norm(dim=-1) > step_thresh) & (v2.norm(dim=-1) > step_thresh)
-        if mask.any():
-            loss = loss[mask]
+def _checkpoint_epoch(path: Path) -> int:
+    try:
+        return int(path.stem.removeprefix("weights_epoch_"))
+    except ValueError:
+        return -1
 
-    stats = {
-        "cosine": cos.mean().detach(),
-        "q_std": q.std(unbiased=False).detach(),
-        "velocity_norm": (
-            0.5 * (v1.norm(dim=-1).mean() + v2.norm(dim=-1).mean())
-        ).detach(),
-    }
-    return loss.mean(), stats
+
+def maybe_load_model_checkpoint(model: torch.nn.Module, cfg) -> None:
+    checkpoint = cfg.get("init_model_checkpoint")
+    if not checkpoint:
+        return
+
+    checkpoint_path = _resolve_checkpoint_path(str(checkpoint))
+    if checkpoint_path.is_dir():
+        candidates = sorted(
+            checkpoint_path.glob("weights_epoch_*.pt"), key=_checkpoint_epoch
+        )
+        if not candidates:
+            raise FileNotFoundError(f"No epoch checkpoint found in {checkpoint_path}")
+        checkpoint_path = candidates[-1]
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
+
+    state = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    if isinstance(state, dict) and "state_dict" in state:
+        state = state["state_dict"]
+    state = {key.removeprefix("model."): value for key, value in state.items()}
+    strict = bool(cfg.get("init_model_strict", True))
+    incompatible = model.load_state_dict(state, strict=strict)
+    print(f"Loaded {checkpoint_path} (strict={strict})", flush=True)
+    if incompatible.missing_keys or incompatible.unexpected_keys:
+        print(f"Missing keys: {incompatible.missing_keys}", flush=True)
+        print(f"Unexpected keys: {incompatible.unexpected_keys}", flush=True)
 
 
 def add_flat_stats(output: dict, prefix: str, value: torch.Tensor) -> None:
@@ -98,32 +102,49 @@ def nfwm_forward(self, batch, stage, cfg):
     prior_nll = self.model.prior_nll(prior, tgt_emb)
     target_logdet = logdet[:, n_preds : n_preds + prior_nll.size(1)]
 
-    normalizer = 1.0
+    prior_normalizer = 1.0
+    logdet_normalizer = 1.0
     if cfg.loss.nfwm.get("per_dim_mean", False):
-        normalizer = float(
+        prior_normalizer = float(
             getattr(
                 self.model,
                 "prior_loss_normalizer_dim",
                 tgt_emb.size(-2) * tgt_emb.size(-1),
             )
         )
+        logdet_normalizer = float(
+            getattr(self.model, "logdet_loss_normalizer_dim", prior_normalizer)
+        )
 
-    output["prior_nll_loss"] = prior_nll.mean() / normalizer
-    output["logdet_loss"] = -target_logdet.mean() / normalizer
+    output["prior_nll_loss"] = prior_nll.mean() / prior_normalizer
+    output["weighted_prior_nll_loss"] = (
+        float(cfg.loss.nfwm.prior_nll_weight) * output["prior_nll_loss"]
+    )
+    output["logdet_loss"] = -target_logdet.mean() / logdet_normalizer
     output["weighted_logdet_loss"] = (
         float(cfg.loss.nfwm.logdet_weight) * output["logdet_loss"]
     )
     output["pred_mse_loss"] = (prior["mu"] - tgt_emb).pow(2).mean()
     output["latent_norm_loss"] = emb.float().pow(2).mean()
+    output["diag/prior_loss_normalizer"] = prior_nll.new_tensor(prior_normalizer)
+    output["diag/logdet_loss_normalizer"] = target_logdet.new_tensor(logdet_normalizer)
     output["diag/mu_norm"] = prior["mu"].float().norm(dim=(-1, -2)).mean()
     output["diag/mu_mean"] = prior["mu"].float().mean()
     output["diag/mu_std"] = prior["mu"].float().std(unbiased=False)
     output["diag/u_norm"] = tgt_emb.float().norm(dim=(-1, -2)).mean()
     output["diag/u_mean"] = tgt_emb.float().mean()
     output["diag/u_std"] = tgt_emb.float().std(unbiased=False)
-    output["diag/u_minus_mu_norm"] = (tgt_emb.float() - prior["mu"].float()).norm(
-        dim=(-1, -2)
-    ).mean()
+    output["diag/u_minus_mu_norm"] = (
+        (tgt_emb.float() - prior["mu"].float()).norm(dim=(-1, -2)).mean()
+    )
+    sigma = prior.get("sigma", torch.ones_like(prior["mu"])).float()
+    dynamics_z = (tgt_emb.float() - prior["mu"].float()) / sigma
+    output["diag/dynamics_z_mean"] = dynamics_z.mean()
+    output["diag/dynamics_z_std"] = dynamics_z.std(unbiased=False)
+    output["diag/dynamics_sigma_mean"] = sigma.mean()
+    output["diag/dynamics_sigma_std"] = sigma.std(unbiased=False)
+    output["diag/dynamics_sigma_min"] = sigma.min()
+    output["diag/dynamics_sigma_max"] = sigma.max()
 
     inverse_weight = float(cfg.loss.nfwm.get("inverse_dynamics_weight", 0.0))
     output["inverse_dynamics_loss"] = emb.new_zeros(())
@@ -132,7 +153,16 @@ def nfwm_forward(self, batch, stage, cfg):
     if inverse_weight > 0:
         if not hasattr(self.model, "inverse_dynamics"):
             raise ValueError("inverse_dynamics_weight > 0 requires an inverse head")
-        inv_target = ctx_act.detach()
+        target_mode = str(cfg.loss.nfwm.inverse_dynamics_target).lower()
+        if target_mode in {"raw", "raw_action", "normalized_raw_action"}:
+            inv_target = batch["action"][:, :ctx_len]
+        elif target_mode in {"encoded", "encoded_action", "action_embedding"}:
+            inv_target = ctx_act
+        else:
+            raise ValueError(
+                "loss.nfwm.inverse_dynamics_target must be encoded_action or raw_action"
+            )
+        inv_target = inv_target.detach()
         inv_pred, inv_stats = self.model.inverse_dynamics(
             ctx_emb, tgt_emb, return_stats=True
         )
@@ -152,32 +182,25 @@ def nfwm_forward(self, batch, stage, cfg):
             inv_target.float().reshape(-1, inv_target.size(-1)),
             dim=-1,
         ).mean()
-
-    ts_weight = float(cfg.loss.nfwm.get("temporal_straightening_weight", 0.0))
-    output["temporal_straightening_loss"] = emb.new_zeros(())
-    output["weighted_temporal_straightening_loss"] = emb.new_zeros(())
-    output["diag/temporal_straightening_weight"] = emb.new_tensor(ts_weight)
-    output["diag/temporal_cosine"] = emb.new_zeros(())
-    if ts_weight > 0:
-        if getattr(self.model, "temporal_agg_head", None) is None:
-            raise ValueError("temporal_straightening_weight > 0 requires temporal_agg_enabled=true")
-        ts_loss, ts_stats = agg_temporal_straightening_loss(
-            emb,
-            self.model.temporal_agg_head,
-            step_thresh=float(cfg.loss.nfwm.get("temporal_straightening_step_thresh", 1e-6)),
+        inv_pred_flat = inv_pred.float().reshape(-1, inv_pred.size(-1))
+        inv_target_flat = inv_target.float().reshape(-1, inv_target.size(-1))
+        mean_target = inv_target_flat.mean(dim=0, keepdim=True)
+        mean_baseline_mse = (inv_target_flat - mean_target).pow(2).mean()
+        pred_dim_std = inv_pred_flat.std(dim=0, unbiased=False).mean()
+        target_dim_std = inv_target_flat.std(dim=0, unbiased=False).mean()
+        output["diag/invdyn_mean_action_baseline_mse"] = mean_baseline_mse
+        output["diag/invdyn_r2_vs_mean_action"] = 1.0 - (
+            output["inverse_dynamics_loss"] / mean_baseline_mse.clamp_min(1e-8)
         )
-        output["temporal_straightening_loss"] = ts_loss
-        output["weighted_temporal_straightening_loss"] = ts_weight * ts_loss
-        output["diag/temporal_cosine"] = ts_stats["cosine"]
-        output["diag/ts_q_std"] = ts_stats["q_std"]
-        output["diag/ts_velocity_norm"] = ts_stats["velocity_norm"]
+        output["diag/invdyn_pred_target_dim_std_ratio"] = (
+            pred_dim_std / target_dim_std.clamp_min(1e-8)
+        )
 
     output["loss"] = (
-        output["prior_nll_loss"]
+        output["weighted_prior_nll_loss"]
         + output["weighted_logdet_loss"]
         + float(cfg.loss.nfwm.latent_norm_weight) * output["latent_norm_loss"]
         + output["weighted_inverse_dynamics_loss"]
-        + output["weighted_temporal_straightening_loss"]
     )
 
     metrics = {
@@ -219,6 +242,9 @@ def run(cfg):
         cfg.model.action_encoder.input_dim = (
             cfg.data.dataset.frameskip * dataset.get_dim("action")
         )
+        inverse_target = str(cfg.loss.nfwm.inverse_dynamics_target).lower()
+        if inverse_target in {"raw", "raw_action", "normalized_raw_action"}:
+            cfg.model.inverse_dynamics_action_dim = cfg.model.action_encoder.input_dim
 
     dataset.transform = spt.data.transforms.Compose(*transforms)
 
@@ -234,6 +260,7 @@ def run(cfg):
     )
 
     model = hydra.utils.instantiate(cfg.model)
+    maybe_load_model_checkpoint(model, cfg)
     optimizers = {
         "model_opt": {
             "modules": "model",
@@ -264,9 +291,30 @@ def run(cfg):
         SaveCkptCallback(
             run_name=cfg.output_model_name,
             cfg=cfg.model,
-            epoch_interval=cfg.get("checkpoint_epoch_interval", 1),
+            epoch_interval=int(cfg.get("checkpoint_every_n_epochs", 1)),
+            epoch_offset=int(cfg.get("checkpoint_epoch_offset", 0)),
         )
     ]
+    rollout_cfg = cfg.get("rollout_viz", {})
+    if rollout_cfg.get("enabled", False):
+        callbacks.append(
+            NFWMRolloutVizCallback(
+                dataset=rollout_cfg.dataset,
+                train_dataset=rollout_cfg.train_dataset,
+                output_dir=rollout_cfg.output_dir,
+                every_n_epochs=rollout_cfg.get("every_n_epochs", 1),
+                horizon=rollout_cfg.get("horizon", 5),
+                frameskip=rollout_cfg.get("frameskip", cfg.data.dataset.frameskip),
+                history_size=rollout_cfg.get("history_size", cfg.history_size),
+                img_size=rollout_cfg.get("img_size", cfg.img_size),
+                display_size=rollout_cfg.get("display_size", 224),
+                display_flip_vertical=rollout_cfg.get("display_flip_vertical", False),
+                episode_index=rollout_cfg.get("episode_index"),
+                start_step=rollout_cfg.get("start_step"),
+                seed=rollout_cfg.get("seed", cfg.seed),
+                epoch_offset=int(cfg.get("checkpoint_epoch_offset", 0)),
+            )
+        )
     trainer = pl.Trainer(
         **cfg.trainer,
         callbacks=callbacks,
