@@ -68,6 +68,7 @@ case "$TASK" in
     REGISTER_NOISE_STD="${REGISTER_NOISE_STD:-0.05}"
     FIXED_PRIOR_SIGMA="${FIXED_PRIOR_SIGMA:-true}"
     INVERSE_TARGET="${INVERSE_TARGET:-encoded_action}"
+    INVERSE_WEIGHT="${INVERSE_WEIGHT:-30}"
     VIZ_EVERY="${VIZ_EVERY:-1}"
     VIZ_FLIP="${VIZ_FLIP:-true}"
     ;;
@@ -97,13 +98,13 @@ case "$TASK" in
     ;;
   teleport)
     DATA_CONFIG=teleport
-    DATASET_REL="${DATASET_REL:-teleport/tworoom_teleport_v3_train.h5}"
+    DATASET_REL="${DATASET_REL:-teleport/tworoom_teleport_v5_exactgoal_train.h5}"
     MAX_EPOCHS="${MAX_EPOCHS:-150}"
-    FRAMESKIP="${FRAMESKIP:-1}"
+    FRAMESKIP="${FRAMESKIP:-5}"
     INPUT_NOISE_STD="${INPUT_NOISE_STD:-0.05}"
     REGISTER_NOISE_STD="${REGISTER_NOISE_STD:-0.05}"
     FIXED_PRIOR_SIGMA="${FIXED_PRIOR_SIGMA:-false}"
-    INVERSE_TARGET="${INVERSE_TARGET:-raw_action}"
+    INVERSE_TARGET="${INVERSE_TARGET:-encoded_action}"
     VIZ_EVERY="${VIZ_EVERY:-1}"
     VIZ_FLIP="${VIZ_FLIP:-true}"
     ;;

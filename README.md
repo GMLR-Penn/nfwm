@@ -21,7 +21,7 @@ registers(u_{t+1}) - registers(u_t) -> LayerNorm -> inverse-dynamics MLP
 The default predictor uses six Transformer blocks, 16 attention heads, learned
 absolute patch/time positions, AdaLN action conditioning, and a context window
 of up to three frames. Rollout samples `u = mu + sigma * epsilon`. Standard tasks
-fix `sigma=1`; the stochastic Teleport preset learns it.
+fix `sigma=1`; the stochastic Teleport V5 exact-goal preset learns it.
 
 The training objective is
 
@@ -87,7 +87,7 @@ TASK=tworoom DATASET_H5=/path/to/tworoom.h5 \
 TASK=libero DATASET_H5=/path/to/libero_90_all_7d.h5 \
   sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
 
-TASK=teleport DATASET_H5=/path/to/tworoom_teleport_v3_train.h5 \
+TASK=teleport DATASET_H5=/path/to/tworoom_teleport_v5_exact_train.h5 \
   sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
 ```
 
@@ -108,8 +108,10 @@ TASK=pusht RUN_ID=nfwm_run EPOCHS=all \
 
 `TASK` can be `pusht`, `cube`, `reacher`, `tworoom`, or `teleport`. Set
 `COST_MODE` to `all_tokens`, `patches_only`, or `registers_only`; set
-`ROLLOUT_MODE=mu` for a deterministic diagnostic. Teleport evaluation accepts a
-fixed paired manifest through `EVAL_ROWS_FILE`.
+`ROLLOUT_MODE=mu` for a deterministic diagnostic. Teleport defaults to the
+compact V5 exact-goal data with `frameskip=5`, a five-step latent horizon, and a
+25-environment-step open-loop budget. It accepts a fixed paired manifest through
+`EVAL_ROWS_FILE`.
 
 LIBERO uses its fixed-state intermediate-goal evaluator and writes both
 environment and imagination videos:

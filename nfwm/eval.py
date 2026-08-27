@@ -113,8 +113,8 @@ TASKS = {
         ],
     },
     "tworoom_teleport": {
-        "title": "TwoRoom Teleport",
-        "dataset": "tworoom_teleport_paired",
+        "title": "TwoRoom Teleport V5",
+        "dataset": "teleport/tworoom_teleport_v5_exactgoal_eval",
         "process_keys": ["action", "proprio"],
         "world": {"env_name": "nfwm/TwoRoomTeleport-v0"},
         "callables": [
