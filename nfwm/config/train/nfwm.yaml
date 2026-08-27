@@ -11,6 +11,7 @@ init_model_checkpoint: null
 init_model_strict: true
 checkpoint_epoch_offset: 0
 checkpoint_every_n_epochs: 1
+resume_every_n_train_steps: 500
 
 num_workers: 6
 train_split: 0.9
@@ -36,6 +37,11 @@ loader:
   prefetch_factor: 3
   pin_memory: true
 
+boxing_validation:
+  natural_size: 1280
+  terminal_negative_ratio: 4
+  num_workers: 2
+
 optimizer:
   type: AdamW
   lr: 5e-5
@@ -52,6 +58,11 @@ loss:
     latent_norm_weight: 0.0
     inverse_dynamics_weight: 0.1
     inverse_dynamics_target: encoded_action
+    inverse_dynamics_loss: mse
+  auxiliary:
+    reward_weight: 0.0
+    termination_weight: 0.0
+    termination_pos_weight: 1.0
 
 rollout_viz:
   enabled: true

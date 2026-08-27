@@ -25,3 +25,29 @@ class Embedder(nn.Module):
         x = self.patch_embed(x)
         x = x.permute(0, 2, 1)
         return self.embed(x)
+
+
+class DiscreteActionEncoder(nn.Module):
+    """Encode one categorical environment action per stored transition."""
+
+    def __init__(
+        self,
+        num_actions: int = 18,
+        emb_dim: int = 192,
+        action_emb_dim: int = 32,
+    ):
+        super().__init__()
+        self.num_actions = int(num_actions)
+        self.embedding = nn.Embedding(self.num_actions, action_emb_dim)
+        self.fuse = nn.Sequential(
+            nn.LayerNorm(action_emb_dim),
+            nn.Linear(action_emb_dim, 4 * emb_dim),
+            nn.GELU(),
+            nn.Linear(4 * emb_dim, emb_dim),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        action_ids = x.long()
+        if torch.any((action_ids < 0) | (action_ids >= self.num_actions)):
+            raise ValueError("Discrete action id is outside the configured vocabulary")
+        return self.fuse(self.embedding(action_ids))

@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-: "${TASK:?Set TASK to pusht, cube, reacher, tworoom, libero, or teleport}"
+: "${TASK:?Set TASK to pusht, cube, reacher, tworoom, libero, teleport, or boxing}"
 
 NFWM_ROOT="${NFWM_ROOT:-/home/lizijia/NFWM}"
 RUNTIME_ROOT="${NFWM_RUNTIME_ROOT:-/scratch/tmp/${USER}/NFWM/runtime}"
@@ -107,21 +107,48 @@ case "$TASK" in
     VIZ_EVERY="${VIZ_EVERY:-1}"
     VIZ_FLIP="${VIZ_FLIP:-true}"
     ;;
+  boxing)
+    DATA_CONFIG=boxing
+    MAX_EPOCHS="${MAX_EPOCHS:-50}"
+    FRAMESKIP="${FRAMESKIP:-5}"
+    INPUT_NOISE_STD="${INPUT_NOISE_STD:-0.05}"
+    REGISTER_NOISE_STD="${REGISTER_NOISE_STD:-0.05}"
+    FIXED_PRIOR_SIGMA="${FIXED_PRIOR_SIGMA:-false}"
+    INVERSE_TARGET="${INVERSE_TARGET:-discrete_action}"
+    VIZ_EVERY="${VIZ_EVERY:-1}"
+    VIZ_FLIP="${VIZ_FLIP:-false}"
+    ;;
   *)
     echo "Unsupported TASK=$TASK" >&2
     exit 2
     ;;
 esac
 
-DATASET_PATH="$LOCAL_DATASET_DIR/datasets/$DATASET_REL"
-if [[ -n "${DATASET_H5:-}" ]]; then
-  test -f "$DATASET_H5"
-  mkdir -p "$(dirname "$DATASET_PATH")"
-  ln -sfn "$DATASET_H5" "$DATASET_PATH"
-elif [[ ! -f "$DATASET_PATH" ]]; then
-  echo "Dataset not found: $DATASET_PATH" >&2
-  echo "Set DATASET_H5 to the prepared HDF5 file." >&2
-  exit 1
+DATA_OVERRIDES=()
+if [[ "$TASK" == boxing ]]; then
+  : "${TRAIN_DATASET_H5:?Set TRAIN_DATASET_H5 to the Boxing training HDF5 file}"
+  : "${VALIDATION_DATASET_H5:?Set VALIDATION_DATASET_H5 to the Boxing validation HDF5 file}"
+  test -f "$TRAIN_DATASET_H5"
+  test -f "$VALIDATION_DATASET_H5"
+  DATASET_PATH="$TRAIN_DATASET_H5"
+  VALIDATION_DATASET_PATH="$VALIDATION_DATASET_H5"
+  DATA_OVERRIDES+=(
+    "data.dataset.path=$TRAIN_DATASET_H5"
+    "data.dataset.validation_path=$VALIDATION_DATASET_H5"
+  )
+else
+  DATASET_PATH="$LOCAL_DATASET_DIR/datasets/$DATASET_REL"
+  if [[ -n "${DATASET_H5:-}" ]]; then
+    test -f "$DATASET_H5"
+    mkdir -p "$(dirname "$DATASET_PATH")"
+    ln -sfn "$DATASET_H5" "$DATASET_PATH"
+  elif [[ ! -f "$DATASET_PATH" ]]; then
+    echo "Dataset not found: $DATASET_PATH" >&2
+    echo "Set DATASET_H5 to the prepared HDF5 file." >&2
+    exit 1
+  fi
+  VALIDATION_DATASET_PATH="$DATASET_PATH"
+  DATA_OVERRIDES+=("data.dataset.name=$DATASET_REL")
 fi
 
 mkdir -p "$RUNTIME_ROOT/slurm_logs" "$RUNTIME_ROOT/hydra" \
@@ -140,7 +167,7 @@ cd "$NFWM_ROOT/nfwm"
 python train.py \
   --config-name=nfwm \
   data="$DATA_CONFIG" \
-  data.dataset.name="$DATASET_REL" \
+  "${DATA_OVERRIDES[@]}" \
   data.dataset.frameskip="$FRAMESKIP" \
   trainer.max_epochs="$MAX_EPOCHS" \
   loader.batch_size="$BATCH_SIZE" \
@@ -152,7 +179,7 @@ python train.py \
   loss.nfwm.inverse_dynamics_target="$INVERSE_TARGET" \
   rollout_viz.enabled="${ROLLOUT_VIZ_ENABLED:-true}" \
   rollout_viz.every_n_epochs="$VIZ_EVERY" \
-  rollout_viz.dataset="$DATASET_PATH" \
+  rollout_viz.dataset="$VALIDATION_DATASET_PATH" \
   rollout_viz.train_dataset="$DATASET_PATH" \
   rollout_viz.display_flip_vertical="$VIZ_FLIP" \
   output_model_name="$RUN_ID" \

@@ -135,22 +135,32 @@ class NFWMRolloutVizCallback(Callback):
             action_blocks = self._normalize_actions(traj["raw_actions"], action_stats)
             gt_pixels = self._preprocess_pixels(traj["future_pixels"], device)
 
-            noisy_latents = self._rollout_latents(
+            mean_latents = self._rollout_latents(
+                model,
+                traj["start_pixel"],
+                action_blocks,
+                device,
+                force_noise=False,
+                sample_prior=False,
+            )
+            sampled_latents = self._rollout_latents(
                 model,
                 traj["start_pixel"],
                 action_blocks,
                 device,
                 force_noise=True,
+                sample_prior=True,
             )
 
             with torch.no_grad():
-                noisy_images = self._decode_full(model.encoder, noisy_latents)
+                mean_images = self._decode_full(model.encoder, mean_latents)
+                sampled_images = self._decode_full(model.encoder, sampled_latents)
 
             labels = [f"+{(i + 1) * self.frameskip}" for i in range(self.horizon)]
             image = self._draw_grid(
                 labels,
-                ["GT rollout", "noise init"],
-                [gt_pixels.cpu(), noisy_images.cpu()],
+                ["GT rollout", "mean rollout", "sampled rollout"],
+                [gt_pixels.cpu(), mean_images.cpu(), sampled_images.cpu()],
             )
             output_path = self._save_image(image, epoch)
             self._log_wandb(trainer, image, epoch, output_path)
@@ -161,6 +171,9 @@ class NFWMRolloutVizCallback(Callback):
         if self._action_stats is not None:
             return self._action_stats
         with h5py.File(self.train_dataset, "r") as h5:
+            if "episodes" in h5:
+                self._action_stats = {"discrete": True}
+                return self._action_stats
             action = h5["action"][:].astype(np.float32)
         mask = np.isfinite(action).all(axis=1)
         action = action[mask]
@@ -177,6 +190,9 @@ class NFWMRolloutVizCallback(Callback):
         if self._trajectory is not None:
             return self._trajectory
         with h5py.File(self.dataset, "r") as h5:
+            if "episodes" in h5:
+                self._trajectory = self._get_episodic_trajectory(h5)
+                return self._trajectory
             meta = self._choose_trajectory(h5)
             base = int(meta["absolute_start"])
             frame_indices = (
@@ -196,6 +212,56 @@ class NFWMRolloutVizCallback(Callback):
                 "raw_actions": np.stack(raw_actions, axis=0),
             }
         return self._trajectory
+
+    def _get_episodic_trajectory(self, h5):
+        episodes = []
+        for name in sorted(h5["episodes"].keys()):
+            group = h5["episodes"][name]
+            length = int(group["actions"].shape[0])
+            if length >= self.horizon:
+                episodes.append(
+                    {
+                        "name": name,
+                        "episode_id": int(group.attrs.get("episode_id", len(episodes))),
+                        "length": length,
+                    }
+                )
+        if not episodes:
+            raise ValueError("No validation episode is long enough for rollout viz")
+
+        if self.episode_index is None:
+            rng = np.random.default_rng(self.seed)
+            episode = episodes[int(rng.integers(0, len(episodes)))]
+        else:
+            matches = [
+                item
+                for item in episodes
+                if item["episode_id"] == int(self.episode_index)
+            ]
+            if not matches:
+                raise ValueError(f"Episode {self.episode_index} is unavailable")
+            episode = matches[0]
+
+        max_start = episode["length"] - self.horizon
+        if self.start_step is None:
+            rng = np.random.default_rng(self.seed + episode["episode_id"])
+            start_step = int(rng.integers(0, max_start + 1))
+        else:
+            start_step = int(self.start_step)
+            if start_step < 0 or start_step > max_start:
+                raise ValueError(
+                    f"start_step={start_step} is invalid; valid range is [0, {max_start}]"
+                )
+
+        group = h5["episodes"][episode["name"]]
+        stop = start_step + self.horizon
+        return {
+            "meta": {**episode, "start_step": start_step},
+            "frame_indices": np.arange(start_step, stop + 1, dtype=np.int64),
+            "start_pixel": group["observations"][start_step : start_step + 1],
+            "future_pixels": group["observations"][start_step + 1 : stop + 1],
+            "raw_actions": group["actions"][start_step:stop].astype(np.int64),
+        }
 
     def _choose_trajectory(self, h5):
         episodes = self._episode_table(h5)
@@ -269,6 +335,8 @@ class NFWMRolloutVizCallback(Callback):
 
     @staticmethod
     def _normalize_actions(raw_actions, stats):
+        if stats.get("discrete", False):
+            return raw_actions.astype(np.int64)
         normalized = (raw_actions - stats["mean"]) / stats["std"]
         return normalized.reshape(normalized.shape[0], -1).astype(np.float32)
 
@@ -293,18 +361,31 @@ class NFWMRolloutVizCallback(Callback):
         )
         return pixels.to(device)
 
-    def _rollout_latents(self, model, start_pixel, action_blocks, device, force_noise):
+    def _rollout_latents(
+        self,
+        model,
+        start_pixel,
+        action_blocks,
+        device,
+        force_noise,
+        sample_prior,
+    ):
         pixels = self._preprocess_pixels(start_pixel, device)
-        actions = torch.from_numpy(action_blocks.astype(np.float32)).to(device)
+        actions = torch.from_numpy(np.asarray(action_blocks)).to(device)
         info = {"pixels": pixels.unsqueeze(0).unsqueeze(0)}
         action_sequence = actions.unsqueeze(0).unsqueeze(0)
-        with torch.no_grad():
-            out = model.rollout(
-                info,
-                action_sequence,
-                history_size=self.history_size,
-                force_noise=force_noise,
-            )
+        previous_sample_prior = bool(model.rollout_sample_prior)
+        model.rollout_sample_prior = bool(sample_prior)
+        try:
+            with torch.no_grad():
+                out = model.rollout(
+                    info,
+                    action_sequence,
+                    history_size=self.history_size,
+                    force_noise=force_noise,
+                )
+        finally:
+            model.rollout_sample_prior = previous_sample_prior
         return out["predicted_emb"][0, 0, 1 : 1 + self.horizon].detach()
 
     @staticmethod

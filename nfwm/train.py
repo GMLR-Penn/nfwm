@@ -8,9 +8,17 @@ import stable_pretraining as spt
 import stable_worldmodel as swm
 import torch
 import torch.nn.functional as F
+from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.loggers import WandbLogger
 from omegaconf import OmegaConf, open_dict
 
+from boxing_data import (
+    BoxingDataModule,
+    BoxingDataset,
+    BoxingModule,
+    LocalityBatchSampler,
+    make_boxing_validation_loaders,
+)
 from utils import (
     NFWMRolloutVizCallback,
     SaveCkptCallback,
@@ -146,6 +154,31 @@ def nfwm_forward(self, batch, stage, cfg):
     output["diag/dynamics_sigma_min"] = sigma.min()
     output["diag/dynamics_sigma_max"] = sigma.max()
 
+    output["reward_loss"] = emb.new_zeros(())
+    output["termination_loss"] = emb.new_zeros(())
+    if "reward" in batch and float(cfg.loss.auxiliary.reward_weight) > 0:
+        reward_target = batch["reward"][:, :ctx_len].float()
+        output["reward_loss"] = F.smooth_l1_loss(
+            prior["reward"].float(), reward_target
+        )
+    if (
+        "termination" in batch
+        and float(cfg.loss.auxiliary.termination_weight) > 0
+    ):
+        termination_target = batch["termination"][:, :ctx_len].float()
+        output["termination_loss"] = F.binary_cross_entropy_with_logits(
+            prior["termination_logit"].float(),
+            termination_target,
+            pos_weight=termination_target.new_tensor(
+                float(cfg.loss.auxiliary.get("termination_pos_weight", 1.0))
+            ),
+        )
+        if stage == "validate_terminal":
+            output["termination_validation_logits"] = prior[
+                "termination_logit"
+            ].detach()
+            output["termination_validation_targets"] = termination_target.detach()
+
     inverse_weight = float(cfg.loss.nfwm.get("inverse_dynamics_weight", 0.0))
     output["inverse_dynamics_loss"] = emb.new_zeros(())
     output["weighted_inverse_dynamics_loss"] = emb.new_zeros(())
@@ -154,7 +187,12 @@ def nfwm_forward(self, batch, stage, cfg):
         if not hasattr(self.model, "inverse_dynamics"):
             raise ValueError("inverse_dynamics_weight > 0 requires an inverse head")
         target_mode = str(cfg.loss.nfwm.inverse_dynamics_target).lower()
-        if target_mode in {"raw", "raw_action", "normalized_raw_action"}:
+        if target_mode in {
+            "raw",
+            "raw_action",
+            "normalized_raw_action",
+            "discrete_action",
+        }:
             inv_target = batch["action"][:, :ctx_len]
         elif target_mode in {"encoded", "encoded_action", "action_embedding"}:
             inv_target = ctx_act
@@ -166,41 +204,46 @@ def nfwm_forward(self, batch, stage, cfg):
         inv_pred, inv_stats = self.model.inverse_dynamics(
             ctx_emb, tgt_emb, return_stats=True
         )
-        output["inverse_dynamics_loss"] = F.mse_loss(
-            inv_pred.float(), inv_target.float()
-        )
+        inverse_loss_type = str(
+            cfg.loss.nfwm.get("inverse_dynamics_loss", "mse")
+        ).lower()
+        if inverse_loss_type in {"ce", "cross_entropy"}:
+            num_actions = int(cfg.data.num_actions)
+            inv_logits = inv_pred.reshape(*inv_pred.shape[:-1], num_actions)
+            output["inverse_dynamics_loss"] = F.cross_entropy(
+                inv_logits.reshape(-1, num_actions), inv_target.long().reshape(-1)
+            )
+            output["inverse_dynamics_accuracy"] = (
+                inv_logits.argmax(dim=-1) == inv_target.long()
+            ).float().mean()
+        elif inverse_loss_type == "mse":
+            output["inverse_dynamics_loss"] = F.mse_loss(
+                inv_pred.float(), inv_target.float()
+            )
+        else:
+            raise ValueError(f"Unknown inverse_dynamics_loss={inverse_loss_type}")
         output["weighted_inverse_dynamics_loss"] = (
             inverse_weight * output["inverse_dynamics_loss"]
         )
         add_flat_stats(output, "invdyn_q_t", inv_stats["q_t"])
         add_flat_stats(output, "invdyn_q_tp1", inv_stats["q_tp1"])
         add_flat_stats(output, "invdyn_q_delta", inv_stats["q_delta"])
-        add_flat_stats(output, "invdyn_pred_action", inv_pred)
-        add_flat_stats(output, "invdyn_target_action", inv_target)
-        output["diag/invdyn_action_cos"] = F.cosine_similarity(
-            inv_pred.float().reshape(-1, inv_pred.size(-1)),
-            inv_target.float().reshape(-1, inv_target.size(-1)),
-            dim=-1,
-        ).mean()
-        inv_pred_flat = inv_pred.float().reshape(-1, inv_pred.size(-1))
-        inv_target_flat = inv_target.float().reshape(-1, inv_target.size(-1))
-        mean_target = inv_target_flat.mean(dim=0, keepdim=True)
-        mean_baseline_mse = (inv_target_flat - mean_target).pow(2).mean()
-        pred_dim_std = inv_pred_flat.std(dim=0, unbiased=False).mean()
-        target_dim_std = inv_target_flat.std(dim=0, unbiased=False).mean()
-        output["diag/invdyn_mean_action_baseline_mse"] = mean_baseline_mse
-        output["diag/invdyn_r2_vs_mean_action"] = 1.0 - (
-            output["inverse_dynamics_loss"] / mean_baseline_mse.clamp_min(1e-8)
-        )
-        output["diag/invdyn_pred_target_dim_std_ratio"] = (
-            pred_dim_std / target_dim_std.clamp_min(1e-8)
-        )
+        if inverse_loss_type == "mse":
+            add_flat_stats(output, "invdyn_pred_action", inv_pred)
+            add_flat_stats(output, "invdyn_target_action", inv_target)
+            output["diag/invdyn_action_cos"] = F.cosine_similarity(
+                inv_pred.float().reshape(-1, inv_pred.size(-1)),
+                inv_target.float().reshape(-1, inv_target.size(-1)),
+                dim=-1,
+            ).mean()
 
     output["loss"] = (
         output["weighted_prior_nll_loss"]
         + output["weighted_logdet_loss"]
         + float(cfg.loss.nfwm.latent_norm_weight) * output["latent_norm_loss"]
         + output["weighted_inverse_dynamics_loss"]
+        + float(cfg.loss.auxiliary.reward_weight) * output["reward_loss"]
+        + float(cfg.loss.auxiliary.termination_weight) * output["termination_loss"]
     )
 
     metrics = {
@@ -208,18 +251,34 @@ def nfwm_forward(self, batch, stage, cfg):
         for k, v in output.items()
         if torch.is_tensor(v) and v.ndim == 0
     }
-    self.log_dict(metrics, on_step=True, on_epoch=False, sync_dist=True)
+    self.log_dict(
+        metrics,
+        on_step=stage == "fit",
+        on_epoch=stage != "fit",
+        sync_dist=True,
+        add_dataloader_idx=False,
+    )
     return output
 
 
 @hydra.main(version_base=None, config_path="./config/train", config_name="nfwm")
 def run(cfg):
     dataset_cfg = OmegaConf.to_container(cfg.data.dataset, resolve=True)
-    dataset_name = dataset_cfg.pop("name")
-    cache_dir = os.environ.get("LOCAL_DATASET_DIR", None)
-    dataset = swm.data.load_dataset(
-        dataset_name, transform=None, cache_dir=cache_dir, **dataset_cfg
-    )
+    dataset_kind = dataset_cfg.pop("kind", "stable_worldmodel")
+    validation_path = dataset_cfg.pop("validation_path", None)
+    if dataset_kind == "boxing":
+        dataset_cfg.pop("keys_to_load", None)
+        dataset_cfg.pop("keys_to_cache", None)
+        dataset_path = dataset_cfg.pop("path")
+        dataset = BoxingDataset(dataset_path, transform=None, **dataset_cfg)
+        val_set = BoxingDataset(validation_path, transform=None, **dataset_cfg)
+    else:
+        dataset_name = dataset_cfg.pop("name")
+        cache_dir = os.environ.get("LOCAL_DATASET_DIR", None)
+        dataset = swm.data.load_dataset(
+            dataset_name, transform=None, cache_dir=cache_dir, **dataset_cfg
+        )
+        val_set = None
 
     image_preprocess = cfg.get("image_preprocess", "raw")
     if image_preprocess == "imagenet":
@@ -235,29 +294,77 @@ def run(cfg):
     transforms = [img_preprocessor]
 
     with open_dict(cfg):
+        if dataset_kind == "boxing":
+            cfg.model.action_encoder = OmegaConf.create(
+                {
+                    "_target_": "module.DiscreteActionEncoder",
+                    "num_actions": int(cfg.data.num_actions),
+                    "emb_dim": int(cfg.embed_dim),
+                    "action_emb_dim": 32,
+                }
+            )
+            cfg.model.inverse_dynamics_action_dim = int(cfg.data.num_actions)
         for col in cfg.data.dataset.keys_to_load:
             if col.startswith("pixels"):
                 continue
+            if dataset_kind == "boxing" and col in {"action", "reward", "termination"}:
+                continue
             transforms.append(get_column_normalizer(dataset, col, col))
-        cfg.model.action_encoder.input_dim = (
-            cfg.data.dataset.frameskip * dataset.get_dim("action")
-        )
+        if dataset_kind != "boxing":
+            cfg.model.action_encoder.input_dim = (
+                cfg.data.dataset.frameskip * dataset.get_dim("action")
+            )
         inverse_target = str(cfg.loss.nfwm.inverse_dynamics_target).lower()
         if inverse_target in {"raw", "raw_action", "normalized_raw_action"}:
             cfg.model.inverse_dynamics_action_dim = cfg.model.action_encoder.input_dim
 
     dataset.transform = spt.data.transforms.Compose(*transforms)
+    if val_set is not None:
+        val_set.transform = dataset.transform
 
     rnd_gen = torch.Generator().manual_seed(cfg.seed)
-    train_set, val_set = spt.data.random_split(
-        dataset, lengths=[cfg.train_split, 1 - cfg.train_split], generator=rnd_gen
-    )
-    train_loader = torch.utils.data.DataLoader(
-        train_set, **cfg.loader, shuffle=True, drop_last=True, generator=rnd_gen
-    )
-    val_loader = torch.utils.data.DataLoader(
-        val_set, **cfg.loader, shuffle=False, drop_last=False
-    )
+    if val_set is None:
+        train_set, val_set = spt.data.random_split(
+            dataset, lengths=[cfg.train_split, 1 - cfg.train_split], generator=rnd_gen
+        )
+    else:
+        train_set = dataset
+    if dataset_kind == "boxing":
+        loader_cfg = OmegaConf.to_container(cfg.loader, resolve=True)
+        batch_size = loader_cfg.pop("batch_size")
+        train_loader = torch.utils.data.DataLoader(
+            train_set,
+            batch_sampler=LocalityBatchSampler(
+                train_set, batch_size, shuffle=True, drop_last=True, generator=rnd_gen
+            ),
+            **loader_cfg,
+        )
+        validation_cfg = cfg.get("boxing_validation", {})
+        validation_loader_cfg = dict(loader_cfg)
+        validation_loader_cfg["num_workers"] = int(
+            validation_cfg.get("num_workers", min(2, loader_cfg.get("num_workers", 0)))
+        )
+        natural_val_loader, terminal_val_loader, validation_stats = (
+            make_boxing_validation_loaders(
+                val_set,
+                validation_loader_cfg,
+                batch_size=batch_size,
+                seed=cfg.seed,
+                natural_size=validation_cfg.get("natural_size", 1280),
+                terminal_negative_ratio=validation_cfg.get(
+                    "terminal_negative_ratio", 4
+                ),
+            )
+        )
+        print(f"Boxing validation streams: {validation_stats}", flush=True)
+        val_loader = natural_val_loader
+    else:
+        train_loader = torch.utils.data.DataLoader(
+            train_set, **cfg.loader, shuffle=True, drop_last=True, generator=rnd_gen
+        )
+        val_loader = torch.utils.data.DataLoader(
+            val_set, **cfg.loader, shuffle=False, drop_last=False
+        )
 
     model = hydra.utils.instantiate(cfg.model)
     maybe_load_model_checkpoint(model, cfg)
@@ -269,13 +376,21 @@ def run(cfg):
             "interval": "epoch",
         },
     }
-    module = spt.Module(
+    module_cls = BoxingModule if dataset_kind == "boxing" else spt.Module
+    module = module_cls(
         model=model,
         forward=partial(nfwm_forward, cfg=cfg),
         optim=optimizers,
     )
 
-    data_module = spt.data.DataModule(train=train_loader, val=val_loader)
+    if dataset_kind == "boxing":
+        data_module = BoxingDataModule(
+            train=train_loader,
+            natural_val=natural_val_loader,
+            terminal_val=terminal_val_loader,
+        )
+    else:
+        data_module = spt.data.DataModule(train=train_loader, val=val_loader)
     run_id = cfg.get("subdir") or cfg.output_model_name
     run_dir = Path(swm.data.utils.get_cache_dir(sub_folder="checkpoints"), run_id)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -293,7 +408,15 @@ def run(cfg):
             cfg=cfg.model,
             epoch_interval=int(cfg.get("checkpoint_every_n_epochs", 1)),
             epoch_offset=int(cfg.get("checkpoint_epoch_offset", 0)),
-        )
+        ),
+        ModelCheckpoint(
+            dirpath=str(run_dir),
+            filename=f"{cfg.output_model_name}_weights",
+            every_n_train_steps=int(cfg.get("resume_every_n_train_steps", 500)),
+            save_top_k=1,
+            save_weights_only=False,
+            enable_version_counter=False,
+        ),
     ]
     rollout_cfg = cfg.get("rollout_viz", {})
     if rollout_cfg.get("enabled", False):
