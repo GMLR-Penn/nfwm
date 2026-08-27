@@ -69,11 +69,11 @@ case "$TASK" in
     ;;
   teleport)
     EVAL_TASK=tworoom_teleport
-    DATASET_NAME="${DATASET_NAME:-teleport/tworoom_teleport_v3_eval}"
-    PROCESSOR_DATASET_NAME="${PROCESSOR_DATASET_NAME:-teleport/tworoom_teleport_v3_train}"
-    ACTION_BLOCK="${ACTION_BLOCK:-1}"
-    PLAN_HORIZON="${PLAN_HORIZON:-25}"
-    RECEDING_HORIZON="${RECEDING_HORIZON:-25}"
+    DATASET_NAME="${DATASET_NAME:-teleport/tworoom_teleport_v5_exactgoal_eval}"
+    PROCESSOR_DATASET_NAME="${PROCESSOR_DATASET_NAME:-teleport/tworoom_teleport_v5_exactgoal_train}"
+    ACTION_BLOCK="${ACTION_BLOCK:-5}"
+    PLAN_HORIZON="${PLAN_HORIZON:-5}"
+    RECEDING_HORIZON="${RECEDING_HORIZON:-5}"
     GOAL_OFFSET="${GOAL_OFFSET:-25}"
     EVAL_BUDGET="${EVAL_BUDGET:-25}"
     ;;

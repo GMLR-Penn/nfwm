@@ -1,0 +1,43 @@
+# @package _global_
+
+output_model_name: nfwm_boxing
+image_preprocess: raw
+resume_every_n_train_steps: 500
+
+trainer:
+  max_epochs: 50
+  devices: 1
+  limit_val_batches: 1.0
+
+model:
+  predictor:
+    auxiliary_hidden_dim: 256
+
+data:
+  num_actions: 18
+  dataset:
+    kind: boxing
+    path: ???
+    validation_path: ???
+    num_steps: ${eval:'${num_preds} + ${history_size}'}
+    frameskip: 5
+    keys_to_load: [pixels, action, reward, termination]
+    keys_to_cache: []
+
+loss:
+  nfwm:
+    fixed_prior_sigma_eq_1: false
+    inverse_dynamics_target: discrete_action
+    inverse_dynamics_loss: cross_entropy
+  auxiliary:
+    reward_weight: 1.0
+    termination_weight: 1.0
+    termination_pos_weight: 1000.0
+
+rollout_viz:
+  enabled: true
+  every_n_epochs: 1
+  dataset: ${data.dataset.validation_path}
+  train_dataset: ${data.dataset.path}
+  output_dir: ${oc.env:NFWM_RUNTIME_ROOT}/rollout_viz/${subdir}
+  horizon: 5

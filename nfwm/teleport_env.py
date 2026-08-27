@@ -1,4 +1,4 @@
-"""Centered-door TwoRoom with a reproducible, one-step teleport event.
+"""Compact V5 TwoRoom with a reproducible, one-step teleport event.
 
 The upstream ``TwoRoomEnv`` is subclassed rather than edited in site-packages.
 An agent travelling from the left room is teleported as soon as it crosses the
@@ -20,7 +20,7 @@ TeleportBranch = Literal["upper", "lower"]
 
 
 class TeleportTwoRoomEnv(TwoRoomEnv):
-    """TwoRoom with a centered door and deterministic upper/lower teleport.
+    """Compact V5 TwoRoom with deterministic upper/lower teleport.
 
     ``teleport_seed`` is deliberately separate from the environment reset seed.
     Store it with every episode and pass it back at evaluation time:
@@ -34,8 +34,17 @@ class TeleportTwoRoomEnv(TwoRoomEnv):
     """
 
     DOOR_CENTER = 112.0
-    UPPER_DESTINATION = np.array([168.0, 52.0], dtype=np.float32)
-    LOWER_DESTINATION = np.array([168.0, 172.0], dtype=np.float32)
+    RIGHT_ROOM_TOP = 56.0
+    RIGHT_ROOM_BOTTOM = 168.0
+    RIGHT_ROOM_LEFT = 122.0
+    UPPER_DESTINATION = np.array([128.0, 72.0], dtype=np.float32)
+    LOWER_DESTINATION = np.array([128.0, 152.0], dtype=np.float32)
+    START_X_RANGE = (21.0, 98.0)
+    START_Y_RANGE = (21.0, 202.0)
+    GOAL_X_RANGE = (180.0, 202.0)
+    GOAL_Y_RANGE = (88.0, 136.0)
+    MIN_START_TO_DOOR_DISTANCE = 85.0
+    OUTSIDE_COLOR = (247, 247, 247)
     _TELEPORT_SEED_SALT = 0x54574F52  # ASCII-ish "TWOR"
     _VALID_START_GOAL_CLEARANCE = 14.0
 
@@ -201,6 +210,44 @@ class TeleportTwoRoomEnv(TwoRoomEnv):
             info["distance_to_target"] = distance
 
         return obs, reward, terminated, truncated, info
+
+    def _render_frame(self, agent_pos: torch.Tensor) -> torch.Tensor:
+        image = super()._render_frame(agent_pos)
+        outside = (self.grid_x >= self.RIGHT_ROOM_LEFT) & (
+            (self.grid_y < self.RIGHT_ROOM_TOP)
+            | (self.grid_y > self.RIGHT_ROOM_BOTTOM)
+        )
+        for channel, value in enumerate(self.OUTSIDE_COLOR):
+            image[channel, outside] = value
+        return image
+
+    def _wall_and_door_masks(self):
+        wall_mask, door_mask = super()._wall_and_door_masks()
+        half = 2.0
+        in_right_room = self.grid_x >= self.RIGHT_ROOM_LEFT
+        top_wall = (
+            (self.grid_y >= self.RIGHT_ROOM_TOP - half)
+            & (self.grid_y <= self.RIGHT_ROOM_TOP + half)
+            & in_right_room
+        )
+        bottom_wall = (
+            (self.grid_y >= self.RIGHT_ROOM_BOTTOM - half)
+            & (self.grid_y <= self.RIGHT_ROOM_BOTTOM + half)
+            & in_right_room
+        )
+        wall_mask |= top_wall | bottom_wall
+        return wall_mask, door_mask
+
+    def _apply_collisions(
+        self, pos1: torch.Tensor, pos2: torch.Tensor
+    ) -> torch.Tensor:
+        pos = super()._apply_collisions(pos1, pos2)
+        agent_r = float(self.variation_space["agent"]["radius"].value.item())
+        if float(pos[0]) >= self.RIGHT_ROOM_LEFT - agent_r:
+            low = self.RIGHT_ROOM_TOP + agent_r + 2.5
+            high = self.RIGHT_ROOM_BOTTOM - agent_r - 2.5
+            pos[1] = torch.clamp(pos[1], min=low, max=high)
+        return pos
 
     def _set_teleport_episode(self, episode_idx: int | np.integer) -> None:
         """Restore the dataset branch before a dataset-driven evaluation."""

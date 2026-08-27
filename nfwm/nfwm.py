@@ -471,6 +471,26 @@ class InvertiblePatchEncoder(nn.Module):
         return self.unpatchify(self.image_patches_from_tokens(x))
 
 
+class DetachedRewardTerminationHead(nn.Module):
+    """Probe predictor features without sending gradients into the predictor."""
+
+    def __init__(self, input_dim: int, hidden_dim: int = 256):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.LayerNorm(input_dim),
+            nn.Linear(input_dim, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, 2),
+        )
+
+    def forward(self, hidden: torch.Tensor) -> dict[str, torch.Tensor]:
+        prediction = self.net(hidden.detach())
+        return {
+            "reward": prediction[..., 0],
+            "termination_logit": prediction[..., 1],
+        }
+
+
 class PatchARPredictor(nn.Module):
     """Block-causal predictor p(h_{t+1} | h_{\le t}, a_{\le t})."""
 
@@ -493,6 +513,7 @@ class PatchARPredictor(nn.Module):
         fixed_prior_sigma_eq_1: bool = True,
         sigma_floor: float = 1e-4,
         num_register_tokens: int = 8,
+        auxiliary_hidden_dim: int | None = None,
     ):
         super().__init__()
         if image_size % patch_size != 0:
@@ -535,6 +556,11 @@ class PatchARPredictor(nn.Module):
             ]
         )
         self.norm = nn.LayerNorm(hidden_dim)
+        self.auxiliary_head = (
+            DetachedRewardTerminationHead(hidden_dim, hidden_dim=auxiliary_hidden_dim)
+            if auxiliary_hidden_dim is not None
+            else None
+        )
         self.mu_out = nn.Linear(hidden_dim, self.output_dim)
         if fixed_prior_sigma_eq_1:
             self.sigma_out = None
@@ -569,15 +595,24 @@ class PatchARPredictor(nn.Module):
             h = block(h, cond, mask)
         h = self.norm(h)
         h = rearrange(h, "b (t n) d -> b t n d", b=b, t=t, n=n)
+        auxiliary = {}
+        if self.auxiliary_head is not None:
+            # Patch and register tokens use the same probe. Only the final scalar
+            # readout averages their token-wise logits; neither token type is special.
+            token_auxiliary = self.auxiliary_head(h)
+            auxiliary = {
+                name: token_prediction.mean(dim=2)
+                for name, token_prediction in token_auxiliary.items()
+            }
         mu = self.mu_out(h)
 
         if self.fixed_prior_sigma_eq_1:
-            return {"mu": mu}
+            return {"mu": mu, **auxiliary}
 
         sigma = (
             F.softplus(self.sigma_out(h).float() + INV_SOFTPLUS_1) + self.sigma_floor
         )
-        return {"mu": mu, "sigma": sigma.to(mu.dtype)}
+        return {"mu": mu, "sigma": sigma.to(mu.dtype), **auxiliary}
 
 
 class InverseDynamicsHead(nn.Module):
@@ -837,14 +872,20 @@ class NFWM(nn.Module):
         act = rearrange(act_0, "b s ... -> (b s) ...")
         act_future = rearrange(act_future, "b s ... -> (b s) ...")
         mu_emb = []
+        predicted_rewards = []
+        predicted_terminations = []
 
         for step in range(n_steps):
             act_emb = self.action_encoder(act)
             emb_trunc = emb[:, -history_size:]
             act_trunc = act_emb[:, -history_size:]
-            pred, pred_mu = self._sample_prior(self.predict(emb_trunc, act_trunc))
+            prior = self.predict(emb_trunc, act_trunc)
+            pred, pred_mu = self._sample_prior(prior)
             emb = torch.cat([emb, pred], dim=1)
             mu_emb.append(pred_mu)
+            if "reward" in prior:
+                predicted_rewards.append(prior["reward"][:, -1:])
+                predicted_terminations.append(prior["termination_logit"][:, -1:])
 
             next_act = act_future[:, step : step + 1]
             act = torch.cat([act, next_act], dim=1)
@@ -852,15 +893,29 @@ class NFWM(nn.Module):
         act_emb = self.action_encoder(act)
         emb_trunc = emb[:, -history_size:]
         act_trunc = act_emb[:, -history_size:]
-        pred, pred_mu = self._sample_prior(self.predict(emb_trunc, act_trunc))
+        prior = self.predict(emb_trunc, act_trunc)
+        pred, pred_mu = self._sample_prior(prior)
         emb = torch.cat([emb, pred], dim=1)
         mu_emb.append(pred_mu)
+        if "reward" in prior:
+            predicted_rewards.append(prior["reward"][:, -1:])
+            predicted_terminations.append(prior["termination_logit"][:, -1:])
 
         info["predicted_emb"] = rearrange(emb, "(b s) ... -> b s ...", b=b, s=s)
         mu_with_init = torch.cat([emb[:, :1], *mu_emb], dim=1)
         info["predicted_mu_emb"] = rearrange(
             mu_with_init, "(b s) ... -> b s ...", b=b, s=s
         )
+        if predicted_rewards:
+            info["predicted_reward"] = rearrange(
+                torch.cat(predicted_rewards, dim=1), "(b s) t -> b s t", b=b, s=s
+            )
+            info["predicted_termination_logit"] = rearrange(
+                torch.cat(predicted_terminations, dim=1),
+                "(b s) t -> b s t",
+                b=b,
+                s=s,
+            )
         return info
 
     def criterion(self, info_dict: dict):

@@ -4,7 +4,7 @@ NFWM is a visual latent world model with an invertible autoregressive patch-flow
 encoder, Gaussian register tokens, action-conditioned latent dynamics, and a
 register-only inverse-dynamics auxiliary objective. This repository contains one
 canonical model implementation shared by PushT, Cube, Reacher, TwoRoom, LIBERO,
-and stochastic Teleport TwoRoom.
+stochastic Teleport TwoRoom, and Atari Boxing.
 
 ## Model
 
@@ -21,7 +21,7 @@ registers(u_{t+1}) - registers(u_t) -> LayerNorm -> inverse-dynamics MLP
 The default predictor uses six Transformer blocks, 16 attention heads, learned
 absolute patch/time positions, AdaLN action conditioning, and a context window
 of up to three frames. Rollout samples `u = mu + sigma * epsilon`. Standard tasks
-fix `sigma=1`; the stochastic Teleport preset learns it.
+fix `sigma=1`; the stochastic Teleport V5 exact-goal preset learns it.
 
 The training objective is
 
@@ -34,6 +34,11 @@ scale, `sigma_min=0.1`, matched train/validation image noise, and no latent-norm
 penalty. Inverse dynamics always uses a ground-truth adjacent latent pair and
 only reads the eight register tokens.
 
+The Boxing preset embeds categorical Atari actions, trains inverse dynamics with
+cross entropy, and adds detached reward and termination probes. Its episode-safe
+HDF5 loader keeps clips within episode boundaries and provides both natural and
+termination-focused validation streams.
+
 ## Layout
 
 ```text
@@ -41,15 +46,17 @@ NFWM/
   nfwm/
     nfwm.py                 model and CEM cost
     module.py               action encoder
+    boxing_data.py          Atari Boxing dataset and validation adapters
     train.py                training objective and entry point
     eval.py                 multi-task CEM evaluation
     eval_libero.py          LIBERO intermediate-goal CEM evaluation
     teleport_env.py         stochastic TwoRoom environment
-    config/train/           model and six dataset presets
+    config/train/           model and seven dataset presets
   launch/
     train_nfwm.sh
     eval_cem_300_30_30.sh
     eval_libero_cem_300_30_30.sh
+  atari_boxing/             reproducible Boxing collection pipeline
 ```
 
 Datasets, checkpoints, W&B state, videos, plots, and runtime caches are not
@@ -63,13 +70,17 @@ and the four Stable World Model tasks use the `jepa-wms` conda environment.
 LIBERO evaluation additionally needs a LIBERO virtual environment; point
 `LIBERO_ENV` at its root.
 
+The Atari data collection pipeline has its own pinned environment in
+`atari_boxing/requirements.txt`. Large HDF5 datasets, PPO checkpoints, videos,
+and generated artifacts are intentionally excluded from git.
+
 Runtime output defaults to `/scratch/tmp/$USER/NFWM/runtime`. Override it with
 `NFWM_RUNTIME_ROOT`. Prepared datasets can already live under
 `$LOCAL_DATASET_DIR/datasets`, or be linked for one launch with `DATASET_H5`.
 
 ## Training
 
-Use the same launcher for all six datasets:
+Use the same launcher for all seven datasets:
 
 ```bash
 TASK=pusht DATASET_H5=/path/to/pusht_expert_train.h5 \
@@ -87,7 +98,12 @@ TASK=tworoom DATASET_H5=/path/to/tworoom.h5 \
 TASK=libero DATASET_H5=/path/to/libero_90_all_7d.h5 \
   sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
 
-TASK=teleport DATASET_H5=/path/to/tworoom_teleport_v3_train.h5 \
+TASK=teleport DATASET_H5=/path/to/tworoom_teleport_v5_exactgoal_train.h5 \
+  sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
+
+TASK=boxing \
+TRAIN_DATASET_H5=/path/to/boxing_train.h5 \
+VALIDATION_DATASET_H5=/path/to/boxing_test.h5 \
   sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
 ```
 
@@ -95,6 +111,14 @@ Any Hydra option can be appended to the command. Common shell overrides include
 `MAX_EPOCHS`, `BATCH_SIZE`, `NUM_WORKERS`, `INPUT_NOISE_STD`,
 `REGISTER_NOISE_STD`, `INVERSE_WEIGHT`, `INVERSE_TARGET`, and
 `FIXED_PRIOR_SIGMA`.
+
+## Atari Boxing data
+
+The source for training PPO policies and collecting, validating, and splitting
+the episode-based RGB dataset lives in `atari_boxing/`. See its README for the
+fixed ALE contract and reproduction commands. The prepared train and validation
+HDF5 files are supplied to `TASK=boxing` at launch time and are never copied into
+the repository.
 
 ## Evaluation
 
@@ -108,8 +132,10 @@ TASK=pusht RUN_ID=nfwm_run EPOCHS=all \
 
 `TASK` can be `pusht`, `cube`, `reacher`, `tworoom`, or `teleport`. Set
 `COST_MODE` to `all_tokens`, `patches_only`, or `registers_only`; set
-`ROLLOUT_MODE=mu` for a deterministic diagnostic. Teleport evaluation accepts a
-fixed paired manifest through `EVAL_ROWS_FILE`.
+`ROLLOUT_MODE=mu` for a deterministic diagnostic. Teleport defaults to the
+compact V5 exact-goal data with `frameskip=5`, a five-step latent horizon, and a
+25-environment-step open-loop budget. It accepts a fixed paired manifest through
+`EVAL_ROWS_FILE`.
 
 LIBERO uses its fixed-state intermediate-goal evaluator and writes both
 environment and imagination videos:
