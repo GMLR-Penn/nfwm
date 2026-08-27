@@ -56,7 +56,13 @@ NFWM/
     train_nfwm.sh
     eval_cem_300_30_30.sh
     eval_libero_cem_300_30_30.sh
-  atari_boxing/             reproducible Boxing collection pipeline
+  models/
+    lewm/                    LeWM Boxing training snapshot and MIT license
+    smwm/                    SMWM Boxing training snapshot and MIT license
+  boxing/
+    train_state_reward_head.py
+    evaluate_action_ranking.py
+    state_reward_head.py
 ```
 
 Datasets, checkpoints, W&B state, videos, plots, and runtime caches are not
@@ -70,9 +76,9 @@ and the four Stable World Model tasks use the `jepa-wms` conda environment.
 LIBERO evaluation additionally needs a LIBERO virtual environment; point
 `LIBERO_ENV` at its root.
 
-The Atari data collection pipeline has its own pinned environment in
-`atari_boxing/requirements.txt`. Large HDF5 datasets, PPO checkpoints, videos,
-and generated artifacts are intentionally excluded from git.
+The repository does not include Atari policy training or data collection.
+Large HDF5 datasets, model checkpoints, videos, and generated artifacts are
+intentionally excluded from git.
 
 Runtime output defaults to `/scratch/tmp/$USER/NFWM/runtime`. Override it with
 `NFWM_RUNTIME_ROOT`. Prepared datasets can already live under
@@ -112,13 +118,12 @@ Any Hydra option can be appended to the command. Common shell overrides include
 `REGISTER_NOISE_STD`, `INVERSE_WEIGHT`, `INVERSE_TARGET`, and
 `FIXED_PRIOR_SIGMA`.
 
-## Atari Boxing data
+## Atari Boxing
 
-The source for training PPO policies and collecting, validating, and splitting
-the episode-based RGB dataset lives in `atari_boxing/`. See its README for the
-fixed ALE contract and reproduction commands. The prepared train and validation
-HDF5 files are supplied to `TASK=boxing` at launch time and are never copied into
-the repository.
+Prepared train and validation HDF5 files are supplied directly to the training
+commands and are never copied into the repository. NFWM, LeWM, and SMWM Boxing
+training, both reward-head variants, and supplied-benchmark evaluation are
+documented in [`boxing/README.md`](boxing/README.md).
 
 ## Evaluation
 
