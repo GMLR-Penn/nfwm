@@ -1,6 +1,6 @@
 .cache/
 scripts/
-lewm/
+/lewm/
 baselines/
 /nfwm/requirements/
 
@@ -18,6 +18,8 @@ wandb/
 *.pt
 *.pth
 *.ckpt
+*.h5
+*.hdf5
 *.log
 
 .DS_Store

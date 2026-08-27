@@ -10,6 +10,7 @@ numpy==2.2.6
 opencv-python==4.13.0.92
 Pillow==11.3.0
 scikit-learn==1.7.2
+scipy==1.15.3
 stable-pretraining==0.1.6
 stable-worldmodel @ git+https://github.com/galilai-group/stable-worldmodel.git
 torch==2.11.0

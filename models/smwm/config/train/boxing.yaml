@@ -1,0 +1,6 @@
+defaults:
+  - base
+  - data: boxing
+  - _self_
+
+subdir: smwm_boxing
