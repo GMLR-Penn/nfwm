@@ -2,6 +2,7 @@
 scripts/
 lewm/
 baselines/
+/nfwm/requirements/
 
 __pycache__/
 **/__pycache__/

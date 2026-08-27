@@ -3,7 +3,7 @@ from pathlib import Path
 import torch
 from omegaconf import OmegaConf
 
-from module import Embedder
+from module import DiscreteActionEncoder, Embedder
 from nfwm import NFWM, InvertiblePatchEncoder, PatchARPredictor
 
 
@@ -60,16 +60,25 @@ def _build_model(cfg):
             "emb_dropout",
             "fixed_prior_sigma_eq_1",
             "sigma_floor",
+            "auxiliary_hidden_dim",
         ],
     )
     predictor_kwargs["num_register_tokens"] = encoder.num_register_tokens
     predictor = PatchARPredictor(**predictor_kwargs)
-    action_encoder = Embedder(
-        **_section_kwargs(
-            action_cfg,
-            ["input_dim", "smoothed_dim", "emb_dim", "mlp_scale"],
+    if "num_actions" in action_cfg:
+        action_encoder = DiscreteActionEncoder(
+            **_section_kwargs(
+                action_cfg,
+                ["num_actions", "emb_dim", "action_emb_dim"],
+            )
         )
-    )
+    else:
+        action_encoder = Embedder(
+            **_section_kwargs(
+                action_cfg,
+                ["input_dim", "smoothed_dim", "emb_dim", "mlp_scale"],
+            )
+        )
     return NFWM(
         encoder=encoder,
         predictor=predictor,

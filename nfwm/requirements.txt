@@ -13,5 +13,6 @@ scikit-learn==1.7.2
 stable-pretraining==0.1.6
 stable-worldmodel @ git+https://github.com/galilai-group/stable-worldmodel.git
 torch==2.11.0
+torchmetrics==1.9.0
 torchvision==0.26.0
 wandb==0.25.1
