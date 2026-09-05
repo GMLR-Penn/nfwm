@@ -88,9 +88,16 @@ Runtime output defaults to `/scratch/tmp/$USER/NFWM/runtime`. Override it with
 `NFWM_RUNTIME_ROOT`. Prepared datasets can already live under
 `$LOCAL_DATASET_DIR/datasets`, or be linked for one launch with `DATASET_H5`.
 
+## Datasets
+
+All datasets used in this repository are available on
+[Hugging Face: PeterLiZijia/nfwm](https://huggingface.co/datasets/PeterLiZijia/nfwm).
+Download the prepared HDF5 files and supply their local paths to the training
+commands below.
+
 ## Training
 
-Use the same launcher for all seven datasets:
+Use the same launcher for all supported tasks:
 
 ```bash
 TASK=pusht DATASET_H5=/path/to/pusht_expert_train.h5 \
@@ -122,19 +129,8 @@ Any Hydra option can be appended to the command. Common shell overrides include
 `REGISTER_NOISE_STD`, `INVERSE_WEIGHT`, `INVERSE_TARGET`, and
 `FIXED_PRIOR_SIGMA`.
 
-## Atari Boxing
-
-Prepared datasets are published on
-[Hugging Face: PeterLiZijia/nfwm](https://huggingface.co/datasets/PeterLiZijia/nfwm).
-The [stochastic Boxing train/test split](https://huggingface.co/datasets/PeterLiZijia/nfwm/tree/main/datasets/boxing/stochastic_rom_cpu_noise025)
-uses Player-2 ROM-opponent action noise of 0.25 and the same supplied-data
-interface as ordinary Boxing. Its pinned revision and checksums are recorded in
-[`boxing/stochastic_boxing_dataset.json`](boxing/stochastic_boxing_dataset.json).
-
-Prepared train and validation HDF5 files are supplied directly to the training
-commands and are never copied into the repository. NFWM, LeWM, and SMWM Boxing
-training, both post-hoc reward-head variants, and supplied-benchmark evaluation are
-documented in [`boxing/README.md`](boxing/README.md).
+For NFWM, LeWM, and SMWM Boxing training, both post-hoc reward-head variants,
+and supplied-benchmark evaluation, see [`boxing/README.md`](boxing/README.md).
 
 ## Evaluation
 
