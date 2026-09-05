@@ -5,6 +5,8 @@ import torch.nn.functional as F
 from einops import rearrange
 from torch import nn
 
+from module import DetachedRewardTerminationHead
+
 def detach_clone(v):
     return v.detach().clone() if torch.is_tensor(v) else v
 
@@ -17,6 +19,7 @@ class JEPA(nn.Module):
         action_encoder,
         projector=None,
         pred_proj=None,
+        encoder_auxiliary_hidden_dim=None,
     ):
         super().__init__()
 
@@ -25,6 +28,27 @@ class JEPA(nn.Module):
         self.action_encoder = action_encoder
         self.projector = projector or nn.Identity()
         self.pred_proj = pred_proj or nn.Identity()
+        self.encoder_auxiliary_head = (
+            DetachedRewardTerminationHead(
+                self._projector_output_dim(),
+                hidden_dim=int(encoder_auxiliary_hidden_dim),
+            )
+            if encoder_auxiliary_hidden_dim is not None
+            else None
+        )
+
+    def _projector_output_dim(self):
+        for module in reversed(list(self.projector.modules())):
+            if isinstance(module, nn.Linear):
+                return module.out_features
+        config = getattr(self.encoder, "config", None)
+        return int(getattr(config, "hidden_size"))
+
+    def predict_encoder_auxiliary(self, current_emb):
+        """Predict labels from z[t] alone without updating the encoder."""
+        if self.encoder_auxiliary_head is None:
+            raise RuntimeError("encoder auxiliary head is not configured")
+        return self.encoder_auxiliary_head(current_emb)
 
     def encode(self, info):
         """Encode observations and actions into embeddings.

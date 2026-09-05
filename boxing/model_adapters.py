@@ -6,6 +6,7 @@ import contextlib
 import os
 import sys
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import torch
@@ -96,6 +97,9 @@ def load_smwm(checkpoint: Path, device: torch.device):
             embed_dim=embed_dim,
             num_actions=int(cfg.data.num_actions),
             hidden_dim=int(cfg.inverse.get("hidden_dim", 256)),
+        ),
+        encoder_auxiliary_hidden_dim=cfg.wm.get(
+            "encoder_auxiliary_hidden_dim", None
         ),
     )
     payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
@@ -221,10 +225,10 @@ class FrozenWorldModel:
 
 
 def state_head_predictions(
-    head: torch.nn.Module,
+    head: Callable[[torch.Tensor], dict[str, torch.Tensor]],
     predicted_states: torch.Tensor,
 ) -> dict[str, torch.Tensor]:
-    """Apply a state head independently to every predicted rollout state."""
+    """Apply a state head independently to each supplied latent (including z[t])."""
     if predicted_states.ndim == 4:
         batch_shape = predicted_states.shape[:3]
         flat_states = predicted_states.reshape(-1, predicted_states.shape[-1])
@@ -242,3 +246,12 @@ def state_head_predictions(
     return {
         key: value.reshape(*batch_shape) for key, value in prediction.items()
     }
+
+
+def current_rollout_states(rollout_states: torch.Tensor, horizon: int) -> torch.Tensor:
+    """Select z[0:H] from a one-frame rollout containing z[0:H+1]."""
+    if horizon < 1 or rollout_states.ndim not in {4, 5}:
+        raise ValueError("Expected positive horizon and vector/token rollout states")
+    if rollout_states.shape[2] != horizon + 1:
+        raise ValueError("One-frame rollout must include the initial and H future states")
+    return rollout_states[:, :, :-1]

@@ -4,7 +4,7 @@ NFWM is a visual latent world model with an invertible autoregressive patch-flow
 encoder, Gaussian register tokens, action-conditioned latent dynamics, and a
 register-only inverse-dynamics auxiliary objective. This repository contains one
 canonical model implementation shared by PushT, Cube, Reacher, TwoRoom, LIBERO,
-stochastic Teleport TwoRoom, and Atari Boxing.
+stochastic Teleport TwoRoom, and ordinary/stochastic Atari Boxing.
 
 ## Model
 
@@ -35,7 +35,8 @@ penalty. Inverse dynamics always uses a ground-truth adjacent latent pair and
 only reads the eight register tokens.
 
 The Boxing preset embeds categorical Atari actions, trains inverse dynamics with
-cross entropy, and adds detached reward and termination probes. Its episode-safe
+cross entropy, and supports detached encoder and predictor reward/termination
+probes trained for 50 epochs after the world model is frozen. Its episode-safe
 HDF5 loader keeps clips within episode boundaries and provides both natural and
 termination-focused validation streams.
 
@@ -60,6 +61,9 @@ NFWM/
     lewm/                    LeWM Boxing training snapshot and MIT license
     smwm/                    SMWM Boxing training snapshot and MIT license
   boxing/
+    train_frozen_dual_reward_heads.py
+    frozen_dual_reward_heads.py
+    stochastic_boxing_dataset.json
     train_state_reward_head.py
     evaluate_action_ranking.py
     state_reward_head.py
@@ -120,9 +124,16 @@ Any Hydra option can be appended to the command. Common shell overrides include
 
 ## Atari Boxing
 
+Prepared datasets are published on
+[Hugging Face: PeterLiZijia/nfwm](https://huggingface.co/datasets/PeterLiZijia/nfwm).
+The [stochastic Boxing train/test split](https://huggingface.co/datasets/PeterLiZijia/nfwm/tree/main/datasets/boxing/stochastic_rom_cpu_noise025)
+uses Player-2 ROM-opponent action noise of 0.25 and the same supplied-data
+interface as ordinary Boxing. Its pinned revision and checksums are recorded in
+[`boxing/stochastic_boxing_dataset.json`](boxing/stochastic_boxing_dataset.json).
+
 Prepared train and validation HDF5 files are supplied directly to the training
 commands and are never copied into the repository. NFWM, LeWM, and SMWM Boxing
-training, both reward-head variants, and supplied-benchmark evaluation are
+training, both post-hoc reward-head variants, and supplied-benchmark evaluation are
 documented in [`boxing/README.md`](boxing/README.md).
 
 ## Evaluation

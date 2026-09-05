@@ -648,6 +648,7 @@ class NFWM(nn.Module):
         inverse_dynamics_hidden_dim: int = 128,
         inverse_dynamics_action_dim: int = 192,
         inverse_dynamics_dropout: float = 0.0,
+        encoder_auxiliary_hidden_dim: int | None = None,
     ):
         super().__init__()
         self.encoder = encoder
@@ -659,6 +660,14 @@ class NFWM(nn.Module):
         self.rollout_sample_register_tokens = True
         self.rollout_prior_noise_scale = 1.0
         self.planning_token_cost_mode = "all_tokens"
+        self.encoder_auxiliary_head = (
+            DetachedRewardTerminationHead(
+                int(getattr(encoder, "patch_dim", inverse_dynamics_action_dim)),
+                hidden_dim=int(encoder_auxiliary_hidden_dim),
+            )
+            if encoder_auxiliary_hidden_dim is not None
+            else None
+        )
         latent_num_patches = int(getattr(encoder, "num_patches", 1))
         latent_patch_dim = int(getattr(encoder, "patch_dim", 1))
         latent_dim = latent_num_patches * latent_patch_dim
@@ -691,6 +700,18 @@ class NFWM(nn.Module):
             "q_tp1": q_tp1,
             "q_delta": q_delta,
             "input_is_delta": q_delta.new_ones(()),
+        }
+
+    def predict_encoder_auxiliary(
+        self, current_emb: torch.Tensor
+    ) -> dict[str, torch.Tensor]:
+        """Predict labels from z[t] alone without updating the encoder."""
+        if self.encoder_auxiliary_head is None:
+            raise RuntimeError("encoder auxiliary head is not configured")
+        token_prediction = self.encoder_auxiliary_head(current_emb)
+        return {
+            name: prediction.mean(dim=-1)
+            for name, prediction in token_prediction.items()
         }
 
     def _inverse_dynamics_readout(self, u: torch.Tensor) -> torch.Tensor:

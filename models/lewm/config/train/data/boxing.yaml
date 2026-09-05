@@ -4,6 +4,9 @@ img_size: 96
 patch_size: 8
 output_model_name: lewm_boxing
 
+model:
+  encoder_auxiliary_hidden_dim: 256
+
 trainer:
   max_epochs: 50
   devices: 1
@@ -22,6 +25,12 @@ data:
 
 loss:
   auxiliary:
-    reward_weight: 1.0
-    termination_weight: 1.0
+    reward_weight: 0.0
+    termination_weight: 0.0
+    # Reward heads are trained post-hoc from the completed frozen checkpoint.
+    predictor_reward_weight: 0.0
+    predictor_termination_weight: 0.0
+    encoder_reward_weight: 0.0
+    encoder_termination_weight: 0.0
+    encoder_input_contract: "z[t] only; no action and no z[t+1]"
     termination_pos_weight: 1000.0

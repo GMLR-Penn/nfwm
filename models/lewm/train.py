@@ -47,32 +47,77 @@ def lejepa_forward(self, batch, stage, cfg):
     # LeWM loss
     output["pred_loss"] = (pred_emb - tgt_emb).pow(2).mean()
     output["sigreg_loss"]= self.sigreg(emb.transpose(0, 1))
-    output["reward_loss"] = emb.new_zeros(())
-    output["termination_loss"] = emb.new_zeros(())
-    if "reward" in batch and float(cfg.loss.auxiliary.reward_weight) > 0:
+    auxiliary_cfg = cfg.loss.auxiliary
+    predictor_reward_weight = float(
+        auxiliary_cfg.get("predictor_reward_weight", auxiliary_cfg.reward_weight)
+    )
+    predictor_termination_weight = float(
+        auxiliary_cfg.get(
+            "predictor_termination_weight", auxiliary_cfg.termination_weight
+        )
+    )
+    encoder_reward_weight = float(auxiliary_cfg.get("encoder_reward_weight", 0.0))
+    encoder_termination_weight = float(
+        auxiliary_cfg.get("encoder_termination_weight", 0.0)
+    )
+    encoder_auxiliary = None
+    if encoder_reward_weight > 0 or encoder_termination_weight > 0:
+        # Current-state-only by definition: z[t] -> label[t]. Do not expose
+        # a[t] or predictor-produced z[t+1] to the encoder probe.
+        encoder_auxiliary = self.model.predict_encoder_auxiliary(ctx_emb)
+    output["predictor_reward_loss"] = emb.new_zeros(())
+    output["predictor_termination_loss"] = emb.new_zeros(())
+    output["encoder_reward_loss"] = emb.new_zeros(())
+    output["encoder_termination_loss"] = emb.new_zeros(())
+    if "reward" in batch and predictor_reward_weight > 0:
         reward_target = batch["reward"][:, :ctx_len].float()
-        output["reward_loss"] = F.smooth_l1_loss(
+        output["predictor_reward_loss"] = F.smooth_l1_loss(
             auxiliary["reward"].float(), reward_target
         )
-    if "termination" in batch and float(cfg.loss.auxiliary.termination_weight) > 0:
+    if "reward" in batch and encoder_reward_weight > 0:
+        reward_target = batch["reward"][:, :ctx_len].float()
+        output["encoder_reward_loss"] = F.smooth_l1_loss(
+            encoder_auxiliary["reward"].float(), reward_target
+        )
+    if "termination" in batch and predictor_termination_weight > 0:
         termination_target = batch["termination"][:, :ctx_len].float()
-        output["termination_loss"] = F.binary_cross_entropy_with_logits(
+        output["predictor_termination_loss"] = F.binary_cross_entropy_with_logits(
             auxiliary["termination_logit"].float(),
             termination_target,
             pos_weight=termination_target.new_tensor(
-                float(cfg.loss.auxiliary.get("termination_pos_weight", 1.0))
+                float(auxiliary_cfg.get("termination_pos_weight", 1.0))
             ),
         )
         if stage == "validate_terminal":
-            output["termination_validation_logits"] = auxiliary[
+            output["predictor_termination_validation_logits"] = auxiliary[
                 "termination_logit"
             ].detach()
-            output["termination_validation_targets"] = termination_target.detach()
+            output["predictor_termination_validation_targets"] = (
+                termination_target.detach()
+            )
+    if "termination" in batch and encoder_termination_weight > 0:
+        termination_target = batch["termination"][:, :ctx_len].float()
+        output["encoder_termination_loss"] = F.binary_cross_entropy_with_logits(
+            encoder_auxiliary["termination_logit"].float(),
+            termination_target,
+            pos_weight=termination_target.new_tensor(
+                float(auxiliary_cfg.get("termination_pos_weight", 1.0))
+            ),
+        )
+        if stage == "validate_terminal":
+            output["encoder_termination_validation_logits"] = encoder_auxiliary[
+                "termination_logit"
+            ].detach()
+            output["encoder_termination_validation_targets"] = (
+                termination_target.detach()
+            )
     output["loss"] = (
         output["pred_loss"]
         + lambd * output["sigreg_loss"]
-        + float(cfg.loss.auxiliary.reward_weight) * output["reward_loss"]
-        + float(cfg.loss.auxiliary.termination_weight) * output["termination_loss"]
+        + predictor_reward_weight * output["predictor_reward_loss"]
+        + predictor_termination_weight * output["predictor_termination_loss"]
+        + encoder_reward_weight * output["encoder_reward_loss"]
+        + encoder_termination_weight * output["encoder_termination_loss"]
     )
 
     losses_dict = {f"{stage}/{k}": v.detach() for k, v in output.items() if "loss" in k}

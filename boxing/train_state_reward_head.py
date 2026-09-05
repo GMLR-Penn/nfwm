@@ -73,7 +73,7 @@ def atomic_torch_save(path: Path, payload: dict[str, Any]) -> None:
 
 
 class StateRewardTransitionDataset(Dataset):
-    """Return (observation[t+1], reward[t], done[t]) and nothing action-related."""
+    """Return (observation[t], reward[t], terminated[t]) without action inputs."""
 
     def __init__(self, path: Path, expected_split: str) -> None:
         self.path = path.resolve()
@@ -119,9 +119,9 @@ class StateRewardTransitionDataset(Dataset):
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         episode, transition = self.locate(index)
         group = self._file()["episodes"][self.episode_names[episode]]
-        done = bool(group["terminated"][transition] or group["truncated"][transition])
+        done = bool(group["terminated"][transition])
         return {
-            "pixels": torch.from_numpy(group["observations"][transition + 1]).permute(2, 0, 1),
+            "pixels": torch.from_numpy(group["observations"][transition]).permute(2, 0, 1),
             "reward": torch.tensor(group["rewards"][transition], dtype=torch.float32),
             "termination": torch.tensor(done, dtype=torch.float32),
         }
@@ -138,11 +138,9 @@ class StateRewardTransitionDataset(Dataset):
             transitions = np.asarray([member[1] for member in members], dtype=np.int64)
             group = h5["episodes"][self.episode_names[episode]]
             unique, inverse = np.unique(transitions, return_inverse=True)
-            pixels_block = group["observations"][unique + 1]
+            pixels_block = group["observations"][unique]
             reward_block = group["rewards"][unique]
-            done_block = np.logical_or(
-                group["terminated"][unique], group["truncated"][unique]
-            )
+            done_block = group["terminated"][unique]
             pixels = torch.from_numpy(pixels_block[inverse]).permute(0, 3, 1, 2)
             rewards = torch.from_numpy(reward_block[inverse]).float()
             terminations = torch.from_numpy(done_block[inverse]).float()
@@ -160,7 +158,7 @@ class StateRewardTransitionDataset(Dataset):
         with h5py.File(self.path, "r") as h5:
             for name, length in zip(self.episode_names, self.lengths):
                 group = h5["episodes"][name]
-                done = np.logical_or(group["terminated"][:], group["truncated"][:])
+                done = group["terminated"][:]
                 result.extend(offset + int(index) for index in np.flatnonzero(done))
                 offset += int(length)
         return result
@@ -341,7 +339,8 @@ def checkpoint_payload(
             "no action, and no state history"
         ),
         "target_alignment": (
-            "model.encode(observation[t+1])['emb'] -> reward[t], termination[t]"
+            "model.encode(observation[t])['emb'] -> reward[t], termination[t]; "
+            "no action or observation[t+1] input"
         ),
         "predictor_usage": "never called during state-head training",
         "head_state_dict": head.state_dict(),
@@ -471,7 +470,8 @@ def main() -> None:
         "optimizer_parameters": "state reward/termination head only",
         "predictor_usage": "never called during state-head training",
         "target_alignment": (
-            "model.encode(observation[t+1])['emb'] -> reward[t], termination[t]"
+            "model.encode(observation[t])['emb'] -> reward[t], termination[t]; "
+            "no action or observation[t+1] input"
         ),
         "latent_source": (
             "encoder output key 'emb'; no hook into a transformer hidden layer"

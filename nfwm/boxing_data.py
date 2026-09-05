@@ -1,4 +1,4 @@
-"""Episode-safe reader for the Atari Boxing collection used in this project."""
+"""Episode-safe reader for materialized Atari episode datasets."""
 
 from __future__ import annotations
 
@@ -103,20 +103,20 @@ class BoxingDataset(Dataset):
         actions = torch.zeros(self.num_steps, dtype=torch.long)
         rewards = torch.zeros(self.num_steps, dtype=torch.float32)
         termination = torch.zeros(self.num_steps, dtype=torch.float32)
+        truncation = torch.zeros(self.num_steps, dtype=torch.float32)
         stop = start + self.num_steps - 1
         actions[:-1] = torch.from_numpy(group["actions"][start:stop]).long()
         rewards[:-1] = torch.from_numpy(group["rewards"][start:stop]).float()
-        termination[:-1] = torch.from_numpy(
-            np.logical_or(
-                group["terminated"][start:stop], group["truncated"][start:stop]
-            )
-        ).float()
+        termination[:-1] = torch.from_numpy(group["terminated"][start:stop]).float()
+        truncation[:-1] = torch.from_numpy(group["truncated"][start:stop]).float()
 
         sample = {
             "pixels": pixels,
             "action": actions,
             "reward": rewards,
             "termination": termination,
+            "truncation": truncation,
+            "is_last": torch.maximum(termination, truncation),
         }
         return self.transform(sample) if self.transform else sample
 
@@ -146,9 +146,8 @@ class BoxingDataset(Dataset):
             transition_index = starts[:, None] - base + transition_offsets[None, :]
             action_block = group["actions"][base:stop][transition_index]
             reward_block = group["rewards"][base:stop][transition_index]
-            done_block = np.logical_or(
-                group["terminated"][base:stop], group["truncated"][base:stop]
-            )[transition_index]
+            termination_block = group["terminated"][base:stop][transition_index]
+            truncation_block = group["truncated"][base:stop][transition_index]
 
             actions = torch.zeros((len(members), self.num_steps), dtype=torch.long)
             actions[:, :-1] = torch.from_numpy(action_block).long()
@@ -157,7 +156,11 @@ class BoxingDataset(Dataset):
             termination = torch.zeros(
                 (len(members), self.num_steps), dtype=torch.float32
             )
-            termination[:, :-1] = torch.from_numpy(done_block).float()
+            termination[:, :-1] = torch.from_numpy(termination_block).float()
+            truncation = torch.zeros(
+                (len(members), self.num_steps), dtype=torch.float32
+            )
+            truncation[:, :-1] = torch.from_numpy(truncation_block).float()
 
             for local, position in enumerate(positions):
                 sample = {
@@ -165,6 +168,10 @@ class BoxingDataset(Dataset):
                     "action": actions[local],
                     "reward": rewards[local],
                     "termination": termination[local],
+                    "truncation": truncation[local],
+                    "is_last": torch.maximum(
+                        termination[local], truncation[local]
+                    ),
                 }
                 results[position] = self.transform(sample) if self.transform else sample
         return results
@@ -200,7 +207,9 @@ def terminal_clip_indices(dataset: BoxingDataset):
             if clip_count <= 0:
                 continue
             group = h5["episodes"][episode_name]
-            done = np.logical_or(group["terminated"][:], group["truncated"][:])
+            # Time-limit truncation is an episode boundary, not an ALE terminal
+            # transition, and therefore is not a positive termination target.
+            done = group["terminated"][:]
             local_positive = set()
             for transition in np.flatnonzero(done):
                 first_start = max(0, int(transition) - required + 1)
@@ -315,32 +324,45 @@ class BoxingDataModule(spt.data.DataModule):
 
 
 class BoxingModule(spt.Module):
-    """Route validation loaders to separate namespaces and aggregate done metrics."""
+    """Route validation loaders and aggregate metrics for both detached heads."""
 
     validation_stages = ("validate_natural", "validate_terminal")
 
     def on_validation_epoch_start(self):
-        self._termination_validation_logits = []
-        self._termination_validation_targets = []
+        self._termination_validation = {
+            "predictor": {"logits": [], "targets": []},
+            "encoder": {"logits": [], "targets": []},
+        }
 
     def validation_step(self, batch, batch_idx, dataloader_idx=0):
         batch["batch_idx"] = batch_idx
         stage = self.validation_stages[dataloader_idx]
         output = self.forward(batch, stage=stage)
         if dataloader_idx == 1:
-            self._termination_validation_logits.append(
-                output["termination_validation_logits"].detach().float().cpu().reshape(-1)
-            )
-            self._termination_validation_targets.append(
-                output["termination_validation_targets"].detach().float().cpu().reshape(-1)
-            )
+            for head, values in self._termination_validation.items():
+                logits_key = f"{head}_termination_validation_logits"
+                targets_key = f"{head}_termination_validation_targets"
+                if logits_key in output:
+                    values["logits"].append(
+                        output[logits_key].detach().float().cpu().reshape(-1)
+                    )
+                    values["targets"].append(
+                        output[targets_key].detach().float().cpu().reshape(-1)
+                    )
         return output
 
     def on_validation_epoch_end(self):
-        if self.trainer.sanity_checking or not self._termination_validation_logits:
+        if self.trainer.sanity_checking:
             return
-        logits = torch.cat(self._termination_validation_logits)
-        targets = torch.cat(self._termination_validation_targets).long()
+        for head, values in self._termination_validation.items():
+            if values["logits"]:
+                self._log_termination_metrics(
+                    head,
+                    torch.cat(values["logits"]),
+                    torch.cat(values["targets"]).long(),
+                )
+
+    def _log_termination_metrics(self, head, logits, targets):
         probabilities = logits.sigmoid()
         predictions = probabilities >= 0.5
         positives = targets.bool()
@@ -350,19 +372,19 @@ class BoxingModule(spt.Module):
         false_positive = (predictions & negatives).sum().float()
 
         metrics = {
-            "validate_terminal/auroc": binary_auroc(probabilities, targets),
-            "validate_terminal/average_precision": binary_average_precision(
+            f"validate_terminal/{head}_auroc": binary_auroc(probabilities, targets),
+            f"validate_terminal/{head}_average_precision": binary_average_precision(
                 probabilities, targets
             ),
-            "validate_terminal/recall": true_positive / positives.sum().clamp_min(1),
-            "validate_terminal/specificity": true_negative
+            f"validate_terminal/{head}_recall": true_positive / positives.sum().clamp_min(1),
+            f"validate_terminal/{head}_specificity": true_negative
             / negatives.sum().clamp_min(1),
-            "validate_terminal/precision": true_positive
+            f"validate_terminal/{head}_precision": true_positive
             / (true_positive + false_positive).clamp_min(1),
-            "validate_terminal/positive_bce": F.softplus(-logits[positives]).mean(),
-            "validate_terminal/negative_bce": F.softplus(logits[negatives]).mean(),
-            "validate_terminal/positive_targets": positives.sum().float(),
-            "validate_terminal/negative_targets": negatives.sum().float(),
+            f"validate_terminal/{head}_positive_bce": F.softplus(-logits[positives]).mean(),
+            f"validate_terminal/{head}_negative_bce": F.softplus(logits[negatives]).mean(),
+            f"validate_terminal/{head}_positive_targets": positives.sum().float(),
+            f"validate_terminal/{head}_negative_targets": negatives.sum().float(),
         }
         self.log_dict(
             metrics,

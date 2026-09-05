@@ -6,6 +6,8 @@ import torch.nn.functional as F
 from einops import rearrange
 from torch import nn
 
+from module import DetachedRewardTerminationHead
+
 class JEPA(nn.Module):
 
     def __init__(
@@ -16,6 +18,7 @@ class JEPA(nn.Module):
         projector=None,
         pred_proj=None,
         inverse_model=None,
+        encoder_auxiliary_hidden_dim=None,
     ):
         super().__init__()
         self.encoder = encoder
@@ -24,6 +27,14 @@ class JEPA(nn.Module):
         self.projector = projector or nn.Identity()
         self.pred_proj = pred_proj or nn.Identity()
         self.inverse_model = inverse_model
+        self.encoder_auxiliary_head = (
+            DetachedRewardTerminationHead(
+                self._projector_output_dim(),
+                hidden_dim=int(encoder_auxiliary_hidden_dim),
+            )
+            if encoder_auxiliary_hidden_dim is not None
+            else None
+        )
         image_size = getattr(getattr(self.encoder, "config", None), "image_size", None)
         if isinstance(image_size, int):
             self.image_size = (image_size, image_size)
@@ -40,6 +51,19 @@ class JEPA(nn.Module):
         std = torch.tensor(imagenet_stats["std"], dtype=torch.float32).view(1, -1, 1, 1)
         self.register_buffer("pixel_mean", mean, persistent=False)
         self.register_buffer("pixel_std", std, persistent=False)
+
+    def _projector_output_dim(self):
+        for module in reversed(list(self.projector.modules())):
+            if isinstance(module, nn.Linear):
+                return module.out_features
+        config = getattr(self.encoder, "config", None)
+        return int(getattr(config, "hidden_size"))
+
+    def predict_encoder_auxiliary(self, current_emb):
+        """Predict labels from z[t] alone without updating the encoder."""
+        if self.encoder_auxiliary_head is None:
+            raise RuntimeError("encoder auxiliary head is not configured")
+        return self.encoder_auxiliary_head(current_emb)
 
     def _preprocess_pixels(self, pixels: torch.Tensor) -> torch.Tensor:
         if pixels.dtype == torch.uint8:

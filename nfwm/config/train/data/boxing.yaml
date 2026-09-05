@@ -10,6 +10,7 @@ trainer:
   limit_val_batches: 1.0
 
 model:
+  encoder_auxiliary_hidden_dim: 256
   predictor:
     auxiliary_hidden_dim: 256
 
@@ -30,8 +31,14 @@ loss:
     inverse_dynamics_target: discrete_action
     inverse_dynamics_loss: cross_entropy
   auxiliary:
-    reward_weight: 1.0
-    termination_weight: 1.0
+    reward_weight: 0.0
+    termination_weight: 0.0
+    # Reward heads are trained post-hoc from the completed frozen checkpoint.
+    predictor_reward_weight: 0.0
+    predictor_termination_weight: 0.0
+    encoder_reward_weight: 0.0
+    encoder_termination_weight: 0.0
+    encoder_input_contract: "z[t] only; no action and no z[t+1]"
     termination_pos_weight: 1000.0
 
 rollout_viz:

@@ -92,6 +92,9 @@ def _build_model(cfg):
             model_cfg.get("inverse_dynamics_action_dim", 192)
         ),
         inverse_dynamics_dropout=float(model_cfg.get("inverse_dynamics_dropout", 0.0)),
+        encoder_auxiliary_hidden_dim=model_cfg.get(
+            "encoder_auxiliary_hidden_dim", None
+        ),
     )
 
 

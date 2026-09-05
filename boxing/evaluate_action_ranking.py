@@ -26,7 +26,8 @@ import numpy as np
 import torch
 from scipy.stats import kendalltau, pearsonr, spearmanr
 
-from model_adapters import load_model, state_head_predictions
+from model_adapters import current_rollout_states, load_model, state_head_predictions
+from frozen_dual_reward_heads import load_frozen_dual_reward_heads
 from state_reward_head import load_state_reward_head
 
 IMAGENET_MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
@@ -58,9 +59,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument(
         "--reward-head",
-        choices=("predictor", "state"),
+        choices=("predictor", "encoder", "state"),
         default="predictor",
-        help="Use the joint action-conditioned head or a separately trained state head.",
+        help="Select a predictor/encoder post-hoc head or a separate legacy state probe.",
+    )
+    parser.add_argument(
+        "--auxiliary-head-checkpoint",
+        type=Path,
+        help="Head-only checkpoint from train_frozen_dual_reward_heads.py.",
     )
     parser.add_argument(
         "--state-head-checkpoint",
@@ -130,6 +136,7 @@ def rollout_candidates(
     samples: int,
     candidate_batch_size: int,
     state_head: torch.nn.Module | None,
+    reward_head: str = "predictor",
 ) -> tuple[np.ndarray, np.ndarray]:
     num_candidates, horizon = candidate_actions.shape
     reward_samples = np.empty((num_candidates, samples, horizon), dtype=np.float32)
@@ -151,7 +158,7 @@ def rollout_candidates(
                     result = model.rollout(info, action_tensor, history_size=3)
                 else:
                     result = model.rollout(info, action_tensor)
-                if state_head is None:
+                if state_head is None and reward_head == "predictor":
                     auxiliary = {
                         "reward": result["predicted_reward"],
                         "termination_logit": result[
@@ -159,8 +166,9 @@ def rollout_candidates(
                         ],
                     }
                 else:
-                    predicted_states = result["predicted_emb"][:, :, -horizon:]
-                    auxiliary = state_head_predictions(state_head, predicted_states)
+                    current_states = current_rollout_states(result["predicted_emb"], horizon)
+                    head = state_head if state_head is not None else model.predict_encoder_auxiliary
+                    auxiliary = state_head_predictions(head, current_states)
             rewards = auxiliary["reward"].float().cpu().numpy()[0]
             terminations = (
                 auxiliary["termination_logit"].float().cpu().numpy()[0]
@@ -320,6 +328,11 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         if args.state_head_checkpoint is not None
         else None
     )
+    auxiliary_head_path = (
+        args.auxiliary_head_checkpoint.resolve()
+        if args.auxiliary_head_checkpoint is not None
+        else None
+    )
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
     if not dataset.is_file():
@@ -328,10 +341,14 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("candidate_batch_size must be positive")
     if args.reward_head == "state" and args.state_head_checkpoint is None:
         raise ValueError("--state-head-checkpoint is required for --reward-head=state")
-    if args.reward_head == "predictor" and args.state_head_checkpoint is not None:
+    if args.reward_head != "state" and args.state_head_checkpoint is not None:
         raise ValueError(
             "--state-head-checkpoint is only valid with --reward-head=state"
         )
+    if args.reward_head == "state" and auxiliary_head_path is not None:
+        raise ValueError("Use either --state-head-checkpoint or --auxiliary-head-checkpoint")
+    if args.reward_head == "encoder" and auxiliary_head_path is None:
+        raise ValueError("--reward-head=encoder requires --auxiliary-head-checkpoint")
     samples = args.stochastic_samples
     if samples is None:
         samples = 32 if args.model == "nfwm" else 1
@@ -360,7 +377,21 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     checkpoint_info = checkpoint_metadata(checkpoint)
     dataset_hash = sha256(dataset)
     model, model_info = load_model(args.model, checkpoint, device)
-    model.requires_grad_(False)
+    auxiliary_head_info = None
+    if auxiliary_head_path is not None:
+        head_payload = load_frozen_dual_reward_heads(
+            auxiliary_head_path,
+            model=model,
+            expected_model=args.model,
+            expected_world_model_sha256=checkpoint_info["sha256"],
+        )
+        auxiliary_head_info = {
+            "checkpoint": checkpoint_metadata(auxiliary_head_path),
+            "epoch": int(head_payload["epoch"]),
+            "encoder_input_contract": head_payload["encoder_input_contract"],
+            "predictor_input_contract": head_payload["predictor_input_contract"],
+        }
+    model.eval().requires_grad_(False)
     state_head = None
     state_head_info = None
     if args.reward_head == "state":
@@ -370,6 +401,10 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             expected_model=args.model,
             expected_world_model_sha256=checkpoint_info["sha256"],
         )
+        if not state_payload.get("target_alignment", "").startswith(
+            "model.encode(observation[t])"
+        ):
+            raise ValueError("State checkpoint uses an older reward alignment; retrain with z[t]")
         state_head_info = {
             "checkpoint": checkpoint_metadata(state_head_path),
             "update": int(state_payload["update"]),
@@ -431,6 +466,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     samples,
                     args.candidate_batch_size,
                     state_head,
+                    args.reward_head,
                 )
                 return_samples = reward_samples.sum(axis=2, dtype=np.float32)
                 predicted_rewards = reward_samples.mean(axis=1)
@@ -492,6 +528,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         "model_info": model_info,
         "reward_head": args.reward_head,
         "state_head": state_head_info,
+        "auxiliary_heads": auxiliary_head_info,
         "parameters": parameter_count,
         "device": str(device),
         "seed": args.seed,
