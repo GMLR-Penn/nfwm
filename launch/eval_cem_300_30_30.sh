@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=nfwm-cem
-#SBATCH --partition=gu-compute
-#SBATCH --qos=gu-med
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=80G
 #SBATCH --time=7-00:00:00
-#SBATCH --output=/scratch/tmp/zijia/NFWM/runtime/slurm_logs/nfwm-cem-%j.out
-#SBATCH --error=/scratch/tmp/zijia/NFWM/runtime/slurm_logs/nfwm-cem-%j.err
+#SBATCH --output=nfwm-cem-%j.out
+#SBATCH --error=nfwm-cem-%j.err
 
 set -euo pipefail
 
 : "${TASK:?Set TASK to pusht, cube, reacher, tworoom, or teleport}"
 : "${RUN_ID:?Set RUN_ID to a checkpoint directory name}"
 
-NFWM_ROOT="${NFWM_ROOT:-/home/lizijia/NFWM}"
-RUNTIME_ROOT="${NFWM_RUNTIME_ROOT:-/scratch/tmp/${USER}/NFWM/runtime}"
+NFWM_ROOT="${NFWM_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
+RUNTIME_ROOT="${NFWM_RUNTIME_ROOT:-$NFWM_ROOT/runtime}"
 export NFWM_RUNTIME_ROOT="$RUNTIME_ROOT"
 export STABLEWM_HOME="${STABLEWM_HOME:-$RUNTIME_ROOT/stable-wm}"
 export LOCAL_DATASET_DIR="${LOCAL_DATASET_DIR:-$STABLEWM_HOME}"
@@ -84,8 +82,12 @@ case "$TASK" in
 esac
 
 mkdir -p "$RUNTIME_ROOT/slurm_logs" "$RUNTIME_ROOT/evaluations"
-source "${CONDA_ROOT:-/home/lizijia/miniconda3}/etc/profile.d/conda.sh"
-conda activate "${CONDA_ENV:-jepa-wms}"
+# Use the active Python by default; conda activation is opt-in.
+if [[ -n "${CONDA_ENV:-}" ]]; then
+  if [[ -z "${CONDA_ROOT:-}" ]]; then CONDA_ROOT="$(conda info --base)"; fi
+  source "$CONDA_ROOT/etc/profile.d/conda.sh"
+  conda activate "$CONDA_ENV"
+fi
 
 OUTPUT_DIR="${OUTPUT_DIR:-$RUNTIME_ROOT/evaluations/${RUN_ID}_${TASK}_cem300_30_30}"
 LABEL="${LABEL:-NFWM}"

@@ -2,8 +2,29 @@
 
 This directory provides a supplied-data workflow for NFWM, LeWM, and SMWM on
 ordinary and stochastic Atari Boxing. The same model implementations and
-episode-safe loaders support both datasets. Policy training, environment
-wrappers, collection, and splitting are outside this repository.
+episode-safe loaders support both datasets. The repository includes world-model
+training, frozen dual reward-head training, latent actor--critic training, and
+real-environment closed-loop evaluation. PPO/data collection and splitting are
+not included. Download the already prepared datasets from Hugging Face.
+
+## Installation
+
+Use Python 3.10 in a dedicated environment and run from the repository root:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements-boxing.txt
+```
+
+CUDA is recommended for training. `--device cpu` is supported by reward-head
+training, actor--critic training and policy evaluation, but can be slow.
+`ale-py==0.11.2` runs ordinary Boxing; `multi-agent-ale-py==0.1.12` runs the
+stochastic environment. PettingZoo itself is not required. The stochastic
+runtime validates the Boxing ROM SHA-256 before starting. ROM files are not
+distributed in this repository; it resolves an installed ALE Boxing ROM or
+accepts `--rom-opponent-rom-path /path/to/boxing.bin`.
 
 ## Published datasets
 
@@ -86,6 +107,16 @@ NFWM's flow, predictor, Gaussian sampling, and inverse-dynamics architecture
 are unchanged.
 
 Run these commands from the repository root, one model per process:
+
+The portable launcher supplies runtime paths and disables W&B by default:
+
+```bash
+MODEL=nfwm TRAIN_H5="$TRAIN_H5" VAL_H5="$VAL_H5" RUNS_ROOT="$RUNS_ROOT" \
+  bash launch/train_boxing.sh
+```
+
+Repeat with `MODEL=lewm` and `MODEL=smwm`. `MAX_EPOCHS` defaults to 50;
+additional Hydra overrides may follow the launcher command. Direct equivalents:
 
 ```bash
 (
@@ -193,3 +224,152 @@ for the other models.
 Legacy external encoder-only checkpoints use `--reward-head state` with
 `--state-head-checkpoint`. Old checkpoints trained on `z[t+1]` must be
 retrained before current-state evaluation.
+
+## Stage 3: train both latent actor--critic policies
+
+Use the same training HDF5 file as stage 1, with the final WM checkpoint and
+the stage-2 head checkpoint. One independently optimized policy is required for
+each reward head. No real-environment interaction happens during this training.
+
+```bash
+export MODEL=nfwm                         # or lewm / smwm
+export WM_CHECKPOINT=/path/to/final_world_model.pt
+export HEAD_CHECKPOINT=/path/to/reward_heads/checkpoints/last.pt
+export POLICY_ROOT="$RUNS_ROOT/${MODEL}_policies"
+
+for HEAD in encoder predictor; do
+  python actor_critic/train_boxing_actor_critic.py \
+    --model "$MODEL" --checkpoint "$WM_CHECKPOINT" \
+    --auxiliary-head-checkpoint "$HEAD_CHECKPOINT" --reward-head "$HEAD" \
+    --dataset "$TRAIN_H5" --output-dir "$POLICY_ROOT/$HEAD" \
+    --updates 2000 --batch-size 32 --horizon 20 --context-size 3 \
+    --behavior-cloning-coefficient 0.5 --action-prior-kl-coefficient 0.1 \
+    --entropy-coefficient 0.001 --device cuda
+done
+```
+
+The default actor objective combines imagined REINFORCE, entropy, real-data BC
+and empirical action-prior KL, with a critic smooth-L1 lambda-return objective:
+
+```text
+L = L_policy(entropy coefficient 0.001)
+    + 0.5 L_value + 0.5 L_BC + 0.1 KL(pi || training-action-frequency)
+```
+
+Advantages use the original per-update z-score normalization. Learning rate is
+1e-4, gamma 0.985, lambda 0.95. All WM/head inference is detached; only the
+independent actor--critic belongs to the optimizer. Encoder reward uses the
+current `z[t]` before dynamics; predictor reward uses the predictor's final
+hidden state. All termination targets exclude `truncated`.
+
+The actor--critic has two learned 256-dimensional queries (actor/value), two
+8-head cross-attention blocks with 1024-dimensional FFNs, and separate
+`256 -> 256 -> 18` / `256 -> 256 -> 1` output MLPs. It reads up to three
+latent states and two intervening past actions. NFWM supplies all 152 tokens;
+LEWM/SMWM supply one vector per frame. These are three separate policies with
+the same architecture (1,844,755 parameters each), not layers inserted into
+the WM Transformer. Each reward variant trains a separate copy.
+
+Checkpoint frequency is 100 **updates**, not epochs. Extend a run by repeating
+its original command with `--resume --updates 5000` and the same output directory.
+The model and Adam states resume from `checkpoints/last.pt`; coefficients and
+head identity must match. New checkpoints save sampler/rollout RNG state.
+For legacy checkpoints the sampler stream is replayed, while a missing NFWM
+private-generator state starts a documented deterministic new stream; legacy
+resume is not claimed to be bitwise equivalent to an uninterrupted run.
+
+## Stage 4: real-environment evaluation and checkpoint selection
+
+Unlike action ranking above, this evaluation is **closed-loop in real ALE**:
+encode each newly observed RGB frame, select an action, execute it, and repeat.
+It uses the WM encoder and the trained policy, **not** imagined next frames or
+predicted rewards. No training HDF5, decoder, or PPO collector is needed.
+
+```bash
+for HEAD in encoder predictor; do
+  python actor_critic/evaluate_and_select.py \
+    --model "$MODEL" --world-model-checkpoint "$WM_CHECKPOINT" \
+    --actor-run-dir "$POLICY_ROOT/$HEAD" \
+    --output-dir "$RUNS_ROOT/eval/${MODEL}_$HEAD" \
+    --environment stochastic --checkpoint-spec all \
+    --dev-episodes 30 --heldout-episodes 50 --device cuda
+done
+```
+
+Use `--environment ordinary` for original single-player Boxing. **Noise 0 in
+the stochastic runtime is not the ordinary single-player environment.** Both
+use frame skip 5 and no sticky actions; stochastic Boxing applies Player-2
+noise 0.25 on each emulator microframe. Evaluation reports unclipped real
+episode return, not the reward head's predicted return.
+
+Selection maximizes DEV mean return (greedy actions), breaking ties by later
+update. `all` evaluates every saved checkpoint; e.g. `--checkpoint-spec
+2000,3000,4000,5000` evaluates a coarser grid without changing save frequency.
+DEV uses seeds starting at 310001; the disjoint held-out set starts at 510001.
+Held-out results never select checkpoints. Outputs include per-episode records,
+bootstrap intervals, DEV ranking, `selection.json`, and held-out results.
+The historical 2000-update experiments used 10 DEV episodes; pass
+`--dev-episodes 10 --heldout-seed-start 410001` to match that evaluation budget.
+A fixed update budget is not a guarantee of convergence.
+
+To evaluate one existing checkpoint directly:
+
+```bash
+python actor_critic/evaluate_boxing_closed_loop.py \
+  --model "$MODEL" --world-model-checkpoint "$WM_CHECKPOINT" \
+  --actor-checkpoint /path/to/actor_critic_update_002000.pt \
+  --rom-opponent-noise-epsilon 0.25 \
+  --output-dir "$RUNS_ROOT/eval/single_policy" --num-episodes 50 --device cuda
+```
+
+Omit `--rom-opponent-noise-epsilon` for ordinary Boxing. With explicit checkpoint
+paths, the supplied actor checkpoint already determines which reward-head-trained
+policy is evaluated. `--reward-head` selects a policy only when using a bundle.
+
+## Portable checkpoint releases
+
+Checkpoint downloads are **not published yet**. The code is ready to consume
+relocatable releases produced by this exporter; it does not assume any author
+machine paths exist. Export one bundle per model after DEV checkpoint selection:
+
+```bash
+python boxing/export_checkpoint_bundle.py \
+  --model "$MODEL" --world-model-checkpoint "$WM_CHECKPOINT" \
+  --reward-head-checkpoint "$HEAD_CHECKPOINT" \
+  --encoder-policy /path/to/selected_encoder_policy.pt \
+  --predictor-policy /path/to/selected_predictor_policy.pt \
+  --environment stochastic --output-dir "bundles/${MODEL}_boxing"
+```
+
+The bundle contains WM weights with the companion `config.yaml`, the separate
+two-head checkpoint, both independently trained policy checkpoints, and
+`bundle.json` with relative paths, model/environment metadata and SHA-256 hashes.
+Weights are copied byte-for-byte, preserving WM/head/policy identity checks.
+Historical checkpoint metadata may mention old training paths; loaders use the
+explicit local paths and do not open those historical dataset/output locations.
+Only load trusted PyTorch checkpoints (`torch.load` uses pickle).
+
+After moving/downloading that directory to another machine:
+
+```bash
+python actor_critic/evaluate_boxing_closed_loop.py \
+  --bundle /path/to/downloaded/nfwm_boxing --reward-head encoder \
+  --output-dir runtime/eval/nfwm_encoder --num-episodes 50 --device cuda
+```
+
+Repeat with `--reward-head predictor`, or a LEWM/SMWM bundle. Bundle metadata
+selects the correct ordinary/stochastic environment and all files are checked.
+A **WM checkpoint alone is insufficient for actor--critic evaluation**: it
+also needs the trained policy. Reward heads are needed for policy training and
+open-loop reward-based evaluation; they are included in bundles for completeness
+but are not executed by real-environment policy evaluation.
+
+## Tests
+
+```bash
+python -m pytest boxing/tests -q
+```
+
+Unit tests do not need datasets, ROMs or checkpoints. Real-model integration
+requires user-supplied trusted checkpoints and the downloaded training split.
+See [VALIDATION.md](VALIDATION.md) for the release checks and their scope.

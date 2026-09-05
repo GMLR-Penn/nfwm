@@ -1,0 +1,7 @@
+# Tested with Python 3.10. Install in a dedicated environment.
+-r nfwm/requirements.txt
+ale-py==0.11.2
+multi-agent-ale-py==0.1.12
+transformers==5.5.0
+timm==1.0.26
+pytest==8.4.2

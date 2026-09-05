@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=nfwm-libero-cem
-#SBATCH --partition=gu-compute
-#SBATCH --qos=gu-med
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=80G
 #SBATCH --time=7-00:00:00
-#SBATCH --output=/scratch/tmp/zijia/NFWM/runtime/slurm_logs/nfwm-libero-cem-%j.out
-#SBATCH --error=/scratch/tmp/zijia/NFWM/runtime/slurm_logs/nfwm-libero-cem-%j.err
+#SBATCH --output=nfwm-libero-cem-%j.out
+#SBATCH --error=nfwm-libero-cem-%j.err
 
 set -euo pipefail
 
@@ -17,9 +15,9 @@ set -euo pipefail
 : "${MANIFEST:?Set MANIFEST to the intermediate-goal evaluation manifest}"
 : "${ACTION_STATS_H5:?Set ACTION_STATS_H5 to the prepared training dataset}"
 
-NFWM_ROOT="${NFWM_ROOT:-/home/lizijia/NFWM}"
-RUNTIME_ROOT="${NFWM_RUNTIME_ROOT:-/scratch/tmp/${USER}/NFWM/runtime}"
-LIBERO_ROOT="${LIBERO_ROOT:-/scratch/tmp/${USER}/NFWM/libero}"
+NFWM_ROOT="${NFWM_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
+RUNTIME_ROOT="${NFWM_RUNTIME_ROOT:-$NFWM_ROOT/runtime}"
+LIBERO_ROOT="${LIBERO_ROOT:-$RUNTIME_ROOT/libero}"
 LIBERO_ENV="${LIBERO_ENV:-$LIBERO_ROOT/envs/libero-jepa-wms}"
 OUTPUT_DIR="${OUTPUT_DIR:-$RUNTIME_ROOT/evaluations/libero_${SLURM_JOB_ID:-local}}"
 export MUJOCO_GL=egl

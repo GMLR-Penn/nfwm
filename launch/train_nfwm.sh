@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=nfwm-train
-#SBATCH --partition=gu-compute
-#SBATCH --qos=gu-med
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
 #SBATCH --time=7-00:00:00
-#SBATCH --output=/scratch/tmp/zijia/NFWM/runtime/slurm_logs/nfwm-train-%j.out
-#SBATCH --error=/scratch/tmp/zijia/NFWM/runtime/slurm_logs/nfwm-train-%j.err
+#SBATCH --output=nfwm-train-%j.out
+#SBATCH --error=nfwm-train-%j.err
 
 set -euo pipefail
 
 : "${TASK:?Set TASK to pusht, cube, reacher, tworoom, libero, teleport, or boxing}"
 
-NFWM_ROOT="${NFWM_ROOT:-/home/lizijia/NFWM}"
-RUNTIME_ROOT="${NFWM_RUNTIME_ROOT:-/scratch/tmp/${USER}/NFWM/runtime}"
+NFWM_ROOT="${NFWM_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
+RUNTIME_ROOT="${NFWM_RUNTIME_ROOT:-$NFWM_ROOT/runtime}"
 export NFWM_RUNTIME_ROOT="$RUNTIME_ROOT"
 export STABLEWM_HOME="${STABLEWM_HOME:-$RUNTIME_ROOT/stable-wm}"
 export LOCAL_DATASET_DIR="${LOCAL_DATASET_DIR:-$STABLEWM_HOME}"
@@ -156,8 +154,12 @@ mkdir -p "$RUNTIME_ROOT/slurm_logs" "$RUNTIME_ROOT/hydra" \
   "$RUNTIME_ROOT/rollout_viz" "$WANDB_DIR" "$HF_HUB_CACHE" \
   "$XDG_CACHE_HOME" "$PIP_CACHE_DIR" "$TMPDIR"
 
-source "${CONDA_ROOT:-/home/lizijia/miniconda3}/etc/profile.d/conda.sh"
-conda activate "${CONDA_ENV:-jepa-wms}"
+# Use the active Python by default; conda activation is opt-in.
+if [[ -n "${CONDA_ENV:-}" ]]; then
+  if [[ -z "${CONDA_ROOT:-}" ]]; then CONDA_ROOT="$(conda info --base)"; fi
+  source "$CONDA_ROOT/etc/profile.d/conda.sh"
+  conda activate "$CONDA_ENV"
+fi
 
 BATCH_SIZE="${BATCH_SIZE:-128}"
 NUM_WORKERS="${NUM_WORKERS:-6}"

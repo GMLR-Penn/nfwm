@@ -57,6 +57,12 @@ NFWM/
     train_nfwm.sh
     eval_cem_300_30_30.sh
     eval_libero_cem_300_30_30.sh
+    train_boxing.sh          portable NFWM / LeWM / SMWM WM training
+  actor_critic/
+    latent_actor_critic.py   independent attention actor and value network
+    train_boxing_actor_critic.py
+    evaluate_boxing_closed_loop.py
+    evaluate_and_select.py
   models/
     lewm/                    LeWM Boxing training snapshot and MIT license
     smwm/                    SMWM Boxing training snapshot and MIT license
@@ -64,6 +70,8 @@ NFWM/
     train_frozen_dual_reward_heads.py
     frozen_dual_reward_heads.py
     stochastic_boxing_dataset.json
+    export_checkpoint_bundle.py
+    envs/                   ordinary/noisy-opponent evaluation runtime
     train_state_reward_head.py
     evaluate_action_ranking.py
     state_reward_head.py
@@ -75,16 +83,24 @@ tracked by git.
 ## Environment
 
 The base dependencies are listed in `nfwm/requirements.txt`, and the exact
-development snapshot is recorded in `nfwm/requirements_frozen.txt`. Training
-and the four Stable World Model tasks use the `jepa-wms` conda environment.
+development snapshot is recorded in `nfwm/requirements_frozen.txt` for reference,
+not as the fresh-install requirements. Use an activated environment with the
+listed dependencies; no particular conda environment name is required.
 LIBERO evaluation additionally needs a LIBERO virtual environment; point
 `LIBERO_ENV` at its root.
 
-The repository does not include Atari policy training or data collection.
+The repository includes latent actor--critic policy training and real-environment
+Boxing evaluation. PPO data collection and dataset-generation pipelines are not
+included.
 Large HDF5 datasets, model checkpoints, videos, and generated artifacts are
 intentionally excluded from git.
 
-Runtime output defaults to `/scratch/tmp/$USER/NFWM/runtime`. Override it with
+Portable launchers use the active Python environment; explicit conda activation
+is optional through `CONDA_ENV` and `CONDA_ROOT`. For the complete Boxing stack,
+install `python -m pip install -r requirements-boxing.txt` in a dedicated Python
+3.10 environment. Checkpoint files are not required to train from scratch.
+
+Runtime output defaults to the repository-local `runtime/`. Override it with
 `NFWM_RUNTIME_ROOT`. Prepared datasets can already live under
 `$LOCAL_DATASET_DIR/datasets`, or be linked for one launch with `DATASET_H5`.
 
@@ -101,27 +117,27 @@ Use the same launcher for all supported tasks:
 
 ```bash
 TASK=pusht DATASET_H5=/path/to/pusht_expert_train.h5 \
-  sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
+  bash launch/train_nfwm.sh
 
 TASK=cube DATASET_H5=/path/to/cube_single_expert.h5 \
-  sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
+  bash launch/train_nfwm.sh
 
 TASK=reacher DATASET_H5=/path/to/reacher.h5 \
-  sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
+  bash launch/train_nfwm.sh
 
 TASK=tworoom DATASET_H5=/path/to/tworoom.h5 \
-  sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
+  bash launch/train_nfwm.sh
 
 TASK=libero DATASET_H5=/path/to/libero_90_all_7d.h5 \
-  sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
+  bash launch/train_nfwm.sh
 
 TASK=teleport DATASET_H5=/path/to/tworoom_teleport_v5_exactgoal_train.h5 \
-  sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
+  bash launch/train_nfwm.sh
 
 TASK=boxing \
 TRAIN_DATASET_H5=/path/to/boxing_train.h5 \
 VALIDATION_DATASET_H5=/path/to/boxing_test.h5 \
-  sbatch /home/lizijia/NFWM/launch/train_nfwm.sh
+  bash launch/train_nfwm.sh
 ```
 
 Any Hydra option can be appended to the command. Common shell overrides include
@@ -129,8 +145,21 @@ Any Hydra option can be appended to the command. Common shell overrides include
 `REGISTER_NOISE_STD`, `INVERSE_WEIGHT`, `INVERSE_TARGET`, and
 `FIXED_PRIOR_SIGMA`.
 
-For NFWM, LeWM, and SMWM Boxing training, both post-hoc reward-head variants,
-and supplied-benchmark evaluation, see [`boxing/README.md`](boxing/README.md).
+For the complete NFWM, LeWM, and SMWM workflow—world-model training, both
+post-hoc reward heads, independent actor--critic policies with BC + KL, DEV
+checkpoint selection, and real closed-loop evaluation—see
+[`boxing/README.md`](boxing/README.md). It also documents supplied-benchmark
+open-loop action ranking as a separate evaluation protocol.
+
+## Checkpoints
+
+Pretrained checkpoint downloads are not published yet. Training code is available
+now. For future Boxing releases, `boxing/export_checkpoint_bundle.py` packages
+WM weights, architecture configuration, both frozen reward heads, and the two
+trained policies with portable paths and checksums. Once downloaded, evaluate
+with `actor_critic/evaluate_boxing_closed_loop.py --bundle ... --reward-head
+encoder` (or `predictor`); no training dataset or data-collection code is needed.
+See the [release and evaluation commands](boxing/README.md#portable-checkpoint-releases).
 
 ## Evaluation
 
@@ -139,7 +168,7 @@ register corruption, and all-token latent MSE by default:
 
 ```bash
 TASK=pusht RUN_ID=nfwm_run EPOCHS=all \
-  sbatch /home/lizijia/NFWM/launch/eval_cem_300_30_30.sh
+  bash launch/eval_cem_300_30_30.sh
 ```
 
 `TASK` can be `pusht`, `cube`, `reacher`, `tworoom`, or `teleport`. Set
@@ -157,5 +186,9 @@ CHECKPOINT=/path/to/weights_epoch_30.pt \
 MANIFEST=/path/to/intermediate_goal_manifest.json \
 ACTION_STATS_H5=/path/to/libero_90_all_7d.h5 \
 LIBERO_ENV=/path/to/libero-jepa-wms \
-  sbatch /home/lizijia/NFWM/launch/eval_libero_cem_300_30_30.sh
+  bash launch/eval_libero_cem_300_30_30.sh
 ```
+
+The launch scripts can also run under Slurm. Set `NFWM_ROOT` to the actual
+checkout directory when submitting with `sbatch` (Slurm relocates the script),
+and pass your cluster-specific partition/QoS/resource options at submission.

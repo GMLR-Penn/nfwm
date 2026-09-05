@@ -3,6 +3,8 @@ scripts/
 /lewm/
 baselines/
 /nfwm/requirements/
+/models/lewm/requirements/
+envs_json/
 
 __pycache__/
 **/__pycache__/
@@ -10,6 +12,9 @@ __pycache__/
 *.so
 
 outputs/
+runtime/
+bundles/
+.venv/
 **/outputs/
 .hydra/
 lightning_logs/

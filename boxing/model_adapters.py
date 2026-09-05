@@ -162,13 +162,19 @@ def load_model(model_name: str, checkpoint: Path, device: torch.device):
     checkpoint = checkpoint.expanduser().resolve()
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
-    if model_name == "lewm":
-        return load_lewm(checkpoint, device)
-    if model_name == "smwm":
-        return load_smwm(checkpoint, device)
-    if model_name == "nfwm":
-        return load_nfwm(checkpoint, device)
-    raise ValueError(f"Unsupported model: {model_name}")
+    original_directory = Path.cwd()
+    try:
+        if model_name == "lewm":
+            return load_lewm(checkpoint, device)
+        if model_name == "smwm":
+            return load_smwm(checkpoint, device)
+        if model_name == "nfwm":
+            return load_nfwm(checkpoint, device)
+        raise ValueError(f"Unsupported model: {model_name}")
+    finally:
+        # The legacy snapshot imports need a temporary cwd, but user-supplied
+        # relative dataset/output paths must retain their original meaning.
+        os.chdir(original_directory)
 
 
 class FrozenWorldModel:

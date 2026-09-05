@@ -12,7 +12,9 @@ Pillow==11.3.0
 scikit-learn==1.7.2
 scipy==1.15.3
 stable-pretraining==0.1.6
-stable-worldmodel @ git+https://github.com/galilai-group/stable-worldmodel.git
+stable-worldmodel==0.1.0
+# stable-pretraining 0.1.6 pins pyarrow 20; newer datasets requires pyarrow >=21.
+datasets==3.6.0
 torch==2.11.0
 torchmetrics==1.9.0
 torchvision==0.26.0
