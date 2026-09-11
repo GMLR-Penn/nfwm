@@ -2,8 +2,10 @@
 
 NFWM is a visual latent world model with an invertible autoregressive patch-flow
 encoder, Gaussian register tokens, action-conditioned latent dynamics, and a
-register-only inverse-dynamics auxiliary objective. This repository contains one
-canonical model implementation shared by PushT, Cube, Reacher, TwoRoom, LIBERO,
+register-only inverse-dynamics auxiliary objective. An optional query-reader
+variant keeps the flow register-free and reads its patch latents with a separate
+auxiliary Transformer. Both variants share the training and evaluation code for
+PushT, Cube, Reacher, TwoRoom, LIBERO,
 stochastic Teleport TwoRoom, and ordinary/stochastic Atari Boxing.
 
 ## Model
@@ -15,7 +17,7 @@ autoregressive flow blocks transform the `152 x 192` token tensor:
 ```text
 image -> patchify -> append 8 Gaussian registers -> invertible patch flow -> u_t
 u_{<=t}, action_{<=t} -> action-conditioned Transformer -> mu, sigma -> u_{t+1}
-registers(u_{t+1}) - registers(u_t) -> LayerNorm -> inverse-dynamics MLP
+LayerNorm(flatten(registers(u_{t+1}))) - LayerNorm(flatten(registers(u_t))) -> inverse-dynamics MLP
 ```
 
 The default predictor uses six Transformer blocks, 16 attention heads, learned
@@ -34,6 +36,50 @@ scale, `sigma_min=0.1`, matched train/validation image noise, and no latent-norm
 penalty. Inverse dynamics always uses a ground-truth adjacent latent pair and
 only reads the eight register tokens.
 
+### Query-reader architecture
+
+Select `MODEL_CONFIG=query_reader` in the training launcher, or
+`model=query_reader` with Hydra. The existing Gaussian-register model remains
+the default for backward compatibility.
+
+```text
+image -> patchify -> invertible patch flow -> u_t (144 x 192)
+u_{<=t}, action_{<=t} -> unchanged predictor -> mu, sigma -> u_{t+1}
+
+u_t + learned slot positions -> append 8 learned queries
+    -> 2 full self-attention blocks -> take query outputs -> flatten -> LayerNorm -> q_t
+q_{t+1} - q_t -> inverse-dynamics MLP -> encoded action
+```
+
+The reader has three attention heads of width 64 and an MLP width of 768.
+Its eight query tokens and all patch tokens interact bidirectionally within each
+frame. This is a small self-attention reader, not a cross-attention-only
+Perceiver. The flattened readout has width 1536 and the inverse head has hidden
+width 128. Each frame is normalized before taking the difference.
+
+Inverse dynamics uses GT adjacent frames and a detached encoded-action target.
+The reader input is **not** detached: its auxiliary gradient reaches the flow.
+The learned queries are not Gaussian augmentation variables, are not part of the
+flow state, and are neither predicted nor sampled during rollout. The predictor
+and NF likelihood operate only on the original patch latents. CEM scores all
+144 patch tokens; `all_tokens` and `patches_only` are identical for this variant,
+and `registers_only` is unavailable. The reader is not called during planning.
+
+Image corruption, NF loss weights, data handling, action conditioning, context
+length, checkpoint saving, and rollout visualization use the shared code path.
+For example, to select the learned-sigma query-reader variant explicitly:
+
+```bash
+TASK=tworoom MODEL_CONFIG=query_reader FIXED_PRIOR_SIGMA=false \
+DATASET_H5=/path/to/tworoom.h5 bash launch/train_nfwm.sh
+```
+
+This architecture switch does not change dataset splits or other task presets.
+Checkpoint loading selects the architecture from the saved `config.yaml` and
+loads the state dictionary strictly. When using the model API directly,
+`model.rollout_final_mean = True` uses the last prediction's mean while keeping
+earlier rollout steps sampled; the default remains sampling at every step.
+
 The Boxing preset embeds categorical Atari actions, trains inverse dynamics with
 cross entropy, and supports detached encoder and predictor reward/termination
 probes trained for 50 epochs after the world model is frozen. Its episode-safe
@@ -46,6 +92,7 @@ termination-focused validation streams.
 NFWM/
   nfwm/
     nfwm.py                 model and CEM cost
+    nfwm_query_reader.py    register-free model with auxiliary query reader
     module.py               action encoder
     boxing_data.py          Atari Boxing dataset and validation adapters
     train.py                training objective and entry point

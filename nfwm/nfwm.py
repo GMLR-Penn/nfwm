@@ -313,8 +313,8 @@ class InvertiblePatchEncoder(nn.Module):
         super().__init__()
         if image_size % patch_size != 0:
             raise ValueError("image_size must be divisible by patch_size")
-        if int(num_register_tokens) <= 0:
-            raise ValueError("NFWM requires at least one register token")
+        if int(num_register_tokens) < 0:
+            raise ValueError("num_register_tokens must be non-negative")
         self.image_size = image_size
         self.patch_size = patch_size
         self.in_channels = in_channels
@@ -331,7 +331,9 @@ class InvertiblePatchEncoder(nn.Module):
             raise ValueError("register_noise_std must be non-negative")
         if self.register_position not in {"append", "front", "prepend"}:
             raise ValueError("register_position must be append, front, or prepend")
-        if self.register_tokens_learnable:
+        if self.num_register_tokens == 0:
+            self.register_parameter("register_tokens", None)
+        elif self.register_tokens_learnable:
             self.register_tokens = nn.Parameter(
                 torch.randn(1, self.num_register_tokens, self.patch_dim) * 1e-2
             )
@@ -392,6 +394,8 @@ class InvertiblePatchEncoder(nn.Module):
         use_noise: bool = False,
         register_noise: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if self.num_register_tokens == 0:
+            return patches
         registers = self.register_tokens.expand(patches.size(0), -1, -1)
         if use_noise and self.register_noise_std > 0:
             if register_noise is None:
@@ -521,8 +525,8 @@ class PatchARPredictor(nn.Module):
         self.num_frames = num_frames
         self.image_num_patches = (image_size // patch_size) ** 2
         self.num_register_tokens = int(num_register_tokens)
-        if self.num_register_tokens <= 0:
-            raise ValueError("NFWM predictor requires register tokens")
+        if self.num_register_tokens < 0:
+            raise ValueError("num_register_tokens must be non-negative")
         self.num_patches = self.image_num_patches + self.num_register_tokens
         self.output_dim = output_dim or input_dim
         self.fixed_prior_sigma_eq_1 = fixed_prior_sigma_eq_1
@@ -673,14 +677,18 @@ class NFWM(nn.Module):
         latent_dim = latent_num_patches * latent_patch_dim
         self.prior_loss_normalizer_dim = latent_dim
         self.logdet_loss_normalizer_dim = latent_dim
-        num_registers = int(getattr(encoder, "num_register_tokens", 0))
+        self.inverse_dynamics_head = self._build_inverse_dynamics_head(
+            int(inverse_dynamics_hidden_dim), int(inverse_dynamics_action_dim),
+            float(inverse_dynamics_dropout),
+        )
+
+    def _build_inverse_dynamics_head(self, hidden_dim, action_dim, dropout):
+        num_registers = int(getattr(self.encoder, "num_register_tokens", 0))
         if num_registers <= 0:
             raise ValueError("NFWM inverse dynamics requires encoder register tokens")
-        self.inverse_dynamics_head = InverseDynamicsHead(
-            input_dim=num_registers * latent_patch_dim,
-            hidden_dim=int(inverse_dynamics_hidden_dim),
-            output_dim=int(inverse_dynamics_action_dim),
-            dropout=float(inverse_dynamics_dropout),
+        return InverseDynamicsHead(
+            input_dim=num_registers * self.encoder.patch_dim,
+            hidden_dim=hidden_dim, output_dim=action_dim, dropout=dropout,
         )
 
     def inverse_dynamics(
@@ -732,7 +740,7 @@ class NFWM(nn.Module):
         if use_noise and self.noise_std > 0:
             pixels = pixels + self.noise_std * torch.randn_like(pixels)
 
-        deterministic_eval_noise = not self.training and bool(
+        deterministic_eval_noise = self.encoder.num_register_tokens > 0 and not self.training and bool(
             getattr(self, "eval_register_noise", False)
         )
         use_register_noise = use_noise or deterministic_eval_noise
@@ -915,7 +923,11 @@ class NFWM(nn.Module):
         emb_trunc = emb[:, -history_size:]
         act_trunc = act_emb[:, -history_size:]
         prior = self.predict(emb_trunc, act_trunc)
-        pred, pred_mu = self._sample_prior(prior)
+        if bool(getattr(self, "rollout_final_mean", False)):
+            pred_mu = prior["mu"][:, -1:]
+            pred = pred_mu
+        else:
+            pred, pred_mu = self._sample_prior(prior)
         emb = torch.cat([emb, pred], dim=1)
         mu_emb.append(pred_mu)
         if "reward" in prior:
@@ -950,6 +962,8 @@ class NFWM(nn.Module):
             pred_emb = self.encoder.image_patches_from_tokens(pred_emb)
             goal_last = self.encoder.image_patches_from_tokens(goal_last)
         elif cost_mode in {"register", "registers", "register_only", "registers_only"}:
+            if self.encoder.num_register_tokens == 0:
+                raise ValueError("Register-only cost is unavailable for a register-free flow")
             pred_emb = self.encoder.register_tokens_from_tokens(pred_emb)
             goal_last = self.encoder.register_tokens_from_tokens(goal_last)
         elif cost_mode not in {"all", "all_tokens", "full"}:

@@ -12,6 +12,12 @@
 set -euo pipefail
 
 : "${TASK:?Set TASK to pusht, cube, reacher, tworoom, libero, teleport, or boxing}"
+MODEL_CONFIG="${MODEL_CONFIG:-nfwm}"
+case "$MODEL_CONFIG" in
+  nfwm) ARCHITECTURE=gaussianreg8 ;;
+  query_reader) ARCHITECTURE=queryreader8 ;;
+  *) echo "Unsupported MODEL_CONFIG=$MODEL_CONFIG" >&2; exit 2 ;;
+esac
 
 NFWM_ROOT="${NFWM_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
 RUNTIME_ROOT="${NFWM_RUNTIME_ROOT:-$NFWM_ROOT/runtime}"
@@ -164,11 +170,15 @@ fi
 BATCH_SIZE="${BATCH_SIZE:-128}"
 NUM_WORKERS="${NUM_WORKERS:-6}"
 INVERSE_WEIGHT="${INVERSE_WEIGHT:-0.1}"
-RUN_ID="${RUN_ID:-nfwm_${TASK}_gaussianreg8_noise${INPUT_NOISE_STD//./p}_invdyn_${SLURM_JOB_ID:-local}}"
+if [[ "$MODEL_CONFIG" == query_reader ]]; then
+  REGISTER_NOISE_STD=0.0
+fi
+RUN_ID="${RUN_ID:-nfwm_${TASK}_${ARCHITECTURE}_noise${INPUT_NOISE_STD//./p}_invdyn_${SLURM_JOB_ID:-local}}"
 
 cd "$NFWM_ROOT/nfwm"
 python train.py \
   --config-name=nfwm \
+  model="$MODEL_CONFIG" \
   data="$DATA_CONFIG" \
   "${DATA_OVERRIDES[@]}" \
   data.dataset.frameskip="$FRAMESKIP" \

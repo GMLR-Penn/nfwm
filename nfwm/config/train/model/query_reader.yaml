@@ -1,0 +1,18 @@
+defaults:
+  - nfwm
+  - _self_
+
+_target_: nfwm_query_reader.NFWMQueryReader
+reader_num_queries: 8
+reader_depth: 2
+reader_heads: 3
+reader_dim_head: 64
+reader_mlp_dim: 768
+reader_dropout: 0.0
+
+encoder:
+  num_register_tokens: 0
+  register_noise_std: 0.0
+
+predictor:
+  num_register_tokens: 0

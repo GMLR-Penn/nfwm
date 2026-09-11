@@ -5,6 +5,7 @@ from omegaconf import OmegaConf
 
 from module import DiscreteActionEncoder, Embedder
 from nfwm import NFWM, InvertiblePatchEncoder, PatchARPredictor
+from nfwm_query_reader import NFWMQueryReader
 
 
 def _section_kwargs(section, names):
@@ -79,7 +80,13 @@ def _build_model(cfg):
                 ["input_dim", "smoothed_dim", "emb_dim", "mlp_scale"],
             )
         )
-    return NFWM(
+    query_reader = str(model_cfg.get("_target_", "")).rsplit(".", 1)[-1] == "NFWMQueryReader"
+    model_class = NFWMQueryReader if query_reader else NFWM
+    reader_kwargs = _section_kwargs(model_cfg, [
+        "reader_num_queries", "reader_depth", "reader_heads", "reader_dim_head",
+        "reader_mlp_dim", "reader_dropout",
+    ]) if query_reader else {}
+    return model_class(
         encoder=encoder,
         predictor=predictor,
         action_encoder=action_encoder,
@@ -92,6 +99,7 @@ def _build_model(cfg):
             model_cfg.get("inverse_dynamics_action_dim", 192)
         ),
         inverse_dynamics_dropout=float(model_cfg.get("inverse_dynamics_dropout", 0.0)),
+        **reader_kwargs,
         encoder_auxiliary_hidden_dim=model_cfg.get(
             "encoder_auxiliary_hidden_dim", None
         ),
