@@ -34,11 +34,13 @@ scale, `sigma_min=0.1`, matched train/validation image noise, and no latent-norm
 penalty. Inverse dynamics always uses a ground-truth adjacent latent pair and
 only reads the eight register tokens.
 
-The Boxing preset embeds categorical Atari actions, trains inverse dynamics with
-cross entropy, and supports detached encoder and predictor reward/termination
-probes trained for 50 epochs after the world model is frozen. Its episode-safe
-HDF5 loader keeps clips within episode boundaries and provides both natural and
-termination-focused validation streams.
+The Boxing preset embeds categorical Atari actions and trains inverse dynamics
+with cross entropy. The current stochastic Boxing workflow trains only predictor
+reward/termination outputs for 50 epochs after freezing the final world model,
+then uses matched weak BC initialization and imagination RL with reference KL.
+Its episode-safe HDF5 loader provides natural and termination-focused validation.
+Legacy probe tensors are retained for checkpoint compatibility; no encoder reward
+branch is trained or used in the current stochastic workflow.
 
 ## Layout
 
@@ -67,6 +69,14 @@ NFWM/
     lewm/                    LeWM Boxing training snapshot and MIT license
     smwm/                    SMWM Boxing training snapshot and MIT license
   boxing/
+    stochastic/             current predictor-only end-to-end workflow
+      run_pipeline.py
+      protocol.json
+      train_reward_head.py
+      select_reward_head.py
+      train_policy.py
+      evaluate_policy.py
+      checkpoint_bundle.py
     train_frozen_dual_reward_heads.py
     frozen_dual_reward_heads.py
     stochastic_boxing_dataset.json
@@ -145,21 +155,25 @@ Any Hydra option can be appended to the command. Common shell overrides include
 `REGISTER_NOISE_STD`, `INVERSE_WEIGHT`, `INVERSE_TARGET`, and
 `FIXED_PRIOR_SIGMA`.
 
-For the complete NFWM, LeWM, and SMWM workflow—world-model training, both
-post-hoc reward heads, independent actor--critic policies with BC + KL, DEV
-checkpoint selection, and real closed-loop evaluation—see
-[`boxing/README.md`](boxing/README.md). It also documents supplied-benchmark
-open-loop action ranking as a separate evaluation protocol.
+For the complete stochastic Boxing workflow using the old NFWM architecture,
+LEWM and SMWM—World Model, frozen predictor reward/termination, reward-first head
+selection, scratch BC near return 12, BC-initialized imagination RL with KL=0.1,
+and held-out closed-loop evaluation—see
+[`boxing/stochastic/README.md`](boxing/stochastic/README.md).
+The original supplied datasets and their train/test split are unchanged.
+Ordinary Boxing and historical dual-head/action-ranking APIs are retained in
+[`boxing/LEGACY_WORKFLOWS.md`](boxing/LEGACY_WORKFLOWS.md).
 
 ## Checkpoints
 
-Pretrained checkpoint downloads are not published yet. Training code is available
-now. For future Boxing releases, `boxing/export_checkpoint_bundle.py` packages
-WM weights, architecture configuration, both frozen reward heads, and the two
-trained policies with portable paths and checksums. Once downloaded, evaluate
-with `actor_critic/evaluate_boxing_closed_loop.py --bundle ... --reward-head
-encoder` (or `predictor`); no training dataset or data-collection code is needed.
-See the [release and evaluation commands](boxing/README.md#portable-checkpoint-releases).
+Pretrained checkpoint downloads are not published yet. For stochastic Boxing,
+`boxing/stochastic/checkpoint_bundle.py` packages the old-architecture WM,
+predictor reward/termination, calibration, BC reference and one predictor policy
+with relative paths and checksums. Evaluate a downloaded bundle with
+`python boxing/stochastic/evaluate_policy.py --bundle ... --output-dir ...`;
+no dataset or collection code is needed. See the
+[release and evaluation commands](boxing/stochastic/README.md#downloaded-checkpoint-evaluate-without-a-dataset).
+Historical two-policy bundles remain supported by the legacy entry points.
 
 ## Evaluation
 
