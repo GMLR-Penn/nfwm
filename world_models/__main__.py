@@ -15,7 +15,7 @@ def main():
         p = commands.add_parser(name)
         p.add_argument(
             "--task",
-            choices=["pusht", "cube", "reacher", "tworoom", "teleport", "libero"],
+            choices=["pusht", "cube", "reacher", "tworoom", "teleport", "libero", "boxing"],
             required=True,
         )
         p.add_argument("--model", choices=["nfwm", "lewm", "smwm"], default="nfwm")
@@ -36,10 +36,14 @@ def main():
             if name == "train":
                 p.add_argument("--seed", type=int)
                 p.add_argument("--resume", type=Path)
+                p.add_argument("--stage", choices=["wm", "all", "heads", "bc", "rl", "eval"], default="wm",
+                               help="Boxing: run the full pipeline or a stage (default: world model only)")
+                p.add_argument("--pipeline-config", type=Path)
             else:
                 p.add_argument("--checkpoint", type=Path)
                 p.add_argument("--device", default="cuda")
                 p.add_argument("--seed", type=int)
+                p.add_argument("--actor-checkpoint", type=Path, help="Boxing final policy override")
     args = parser.parse_args()
     if args.command == "download":
         from .download import download
@@ -60,10 +64,23 @@ def main():
             parser.error("Task/model must match the configuration")
         if args.seed is not None:
             config["seed"] = args.seed
+        if args.stage != "wm":
+            if args.task != "boxing":
+                parser.error("Multi-stage reward/BC/RL training is Boxing-only")
+            if args.seed is not None or args.resume is not None:
+                parser.error("For a multi-stage run, set seeds in YAML; stage receipts resume automatically")
+            from boxing.entrypoints import pipeline
+            pipeline(args, config)
+            return
         train(config, args.data_root, args.output, args.resume)
         return
     from .loading import load
     from .download import checkpoint_entry, verify_file
+
+    if args.task == "boxing":
+        from boxing.entrypoints import evaluate
+        evaluate(args)
+        return
 
     entry = checkpoint_entry(args.task, args.model)
     path = args.checkpoint or args.data_root / entry["file"]

@@ -1,0 +1,95 @@
+model: nfwm
+task: boxing
+seed: 3072
+epochs: 50
+schedule_epochs: 50
+image_size: 96
+history_size: 3
+frameskip: 5
+data:
+  revision: 27c9a711841d041eee4b68fe0745ef48fe324ce4
+  train: datasets/boxing/stochastic_rom_cpu_noise050_tempered_multickpt30/train.h5
+  validation: datasets/boxing/stochastic_rom_cpu_noise050_tempered_multickpt30/test.h5
+  manifest: null
+loader:
+  batch_size: 128
+  num_workers: 6
+  persistent_workers: true
+  pin_memory: true
+  prefetch_factor: 3
+optimizer:
+  lr: 5.0e-05
+  type: AdamW
+  weight_decay: 0.001
+trainer:
+  devices: 1
+  accelerator: gpu
+  precision: bf16
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+  val_check_interval: 1.0
+loss:
+  inverse_weight: 0.1
+  sigreg_weight: 0.0
+  validation_noise: true
+  sigreg:
+    knots: 17
+    num_proj: 1024
+  inverse_type: cross_entropy
+device_image_preprocessing: false
+architecture:
+  _target_: world_models.nfwm.NFWM
+  action_encoder:
+    _target_: world_models.discrete.DiscreteActionEncoder
+    action_emb_dim: 32
+    emb_dim: 192
+    num_actions: 18
+  encoder:
+    _target_: world_models.nfwm.InvertiblePatchEncoder
+    dim_head: 64
+    dropout: 0.0
+    heads: 3
+    hidden_dim: 192
+    image_size: 96
+    in_channels: 3
+    layers_per_block:
+    - 3
+    - 3
+    - 3
+    - 3
+    mlp_dim: 768
+    patch_size: 8
+    sigma_min: 0.1
+    soft_clip: 4.0
+    use_softplus_scale: true
+  inverse_dynamics_action_dim: 18
+  inverse_dynamics_dropout: 0.0
+  inverse_dynamics_hidden_dim: 128
+  noise_std: 0.05
+  predictor:
+    _target_: world_models.nfwm.PatchARPredictor
+    auxiliary_hidden_dim: 256
+    depth: 6
+    dim_head: 64
+    dropout: 0.1
+    emb_dropout: 0.0
+    heads: 16
+    hidden_dim: 192
+    image_size: 96
+    in_channels: 3
+    input_dim: 192
+    mlp_dim: 2048
+    num_frames: 3
+    output_dim: 192
+    patch_size: 8
+    sigma_floor: 0.0001
+  reader_depth: 2
+  reader_dim_head: 64
+  reader_dropout: 0.0
+  reader_heads: 3
+  reader_mlp_dim: 768
+  reader_num_queries: 8
+boxing_validation:
+  natural_size: 1280
+  num_workers: 2
+  terminal_negative_ratio: 4

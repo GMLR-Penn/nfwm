@@ -1,0 +1,164 @@
+world_model:
+  architecture: 'shared world_models: NFWM, LEWM, SMWM'
+  batch_size: 128
+  epochs: 50
+  seed: 3072
+reward_head:
+  batch_size: 128
+  epochs: 50
+  learning_rate: 5.0e-05
+  seed: 20260830
+  termination_pos_weight: 1000
+  validation_partition_seed: 20260908
+  weight_decay: 0.001
+bc:
+  coefficient: 0.5
+  fixed_budget_user_confirmed: true
+  initialization: scratch
+  plans:
+    lewm:
+      candidate_updates:
+      - 1000
+      - 2000
+      - 3000
+      - 4000
+      - 5000
+      - 6000
+      - 7000
+      - 8000
+      - 9000
+      - 10000
+      - 11000
+      - 12000
+      - 13000
+      - 14000
+      - 15000
+      - 16000
+      - 17000
+      - 18000
+      - 19000
+      - 20000
+      - 21000
+      - 22000
+      - 23000
+      - 24000
+      - 25000
+      - 26000
+      - 27000
+      - 28000
+      - 29000
+      - 30000
+      checkpoint_every: 1000
+      updates: 30000
+    nfwm:
+      candidate_updates:
+      - 1000
+      - 2000
+      - 3000
+      - 4000
+      - 5000
+      - 6000
+      - 7000
+      - 8000
+      - 9000
+      - 10000
+      - 11000
+      - 12000
+      - 13000
+      - 14000
+      - 15000
+      - 16000
+      - 17000
+      - 18000
+      - 19000
+      - 20000
+      - 21000
+      - 22000
+      - 23000
+      - 24000
+      - 25000
+      - 26000
+      - 27000
+      - 28000
+      - 29000
+      - 30000
+      checkpoint_every: 1000
+      updates: 30000
+    smwm:
+      candidate_updates:
+      - 1000
+      - 2000
+      - 3000
+      - 4000
+      - 5000
+      - 6000
+      - 7000
+      - 8000
+      - 9000
+      - 10000
+      - 11000
+      - 12000
+      - 13000
+      - 14000
+      - 15000
+      - 16000
+      - 17000
+      - 18000
+      - 19000
+      - 20000
+      - 21000
+      - 22000
+      - 23000
+      - 24000
+      - 25000
+      - 26000
+      - 27000
+      - 28000
+      - 29000
+      - 30000
+      checkpoint_every: 1000
+      updates: 30000
+  seed: 202609301
+  selection:
+    rule: highest sampled DEV within 30K; every 1K; earliest tie
+actor_critic:
+  num_actions: 18
+  hidden_dim: 256
+  attention_layers: 2
+  attention_heads: 8
+  attention_mlp_dim: 1024
+  action_embedding_dim: 32
+  max_state_tokens: 256
+  dropout: 0.0
+policy:
+  action_prior_kl_coefficient: 0.0
+  actor_updates: 20000
+  advantage_normalization: zscore
+  batch_size: 32
+  bc_reference_kl_coefficient: 0.1
+  behavior_cloning_coefficient: 0.0
+  context_size: 3
+  critic_warmup_updates: 1000
+  dev_every_actor_updates: 1000
+  entropy_coefficient: 0.001
+  episodes_per_batch: 8
+  gamma: 0.985
+  horizon: 20
+  lambda_return: 0.95
+  learning_rate: 0.0001
+  max_grad_norm: 1.0
+  seed: 202609301
+  value_coefficient: 0.5
+  weight_decay: 0.0
+evaluation:
+  bootstrap_samples: 5000
+  dev_episodes: 30
+  dev_seed_start: 32010001
+  episode_batch_size: 10
+  heldout_episodes: 50
+  heldout_seed_start: 32020001
+  opponent_noise_epsilon: 0.5
+  policy: sample
+  policy_seed: 32030001
+  primary: final_20000_actor_updates
+  secondary: DEV-selected checkpoint including BC, explicitly labelled

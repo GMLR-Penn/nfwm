@@ -57,10 +57,11 @@ def losses(model, batch, config, sigreg, stage="fit"):
         dim = target.size(-2) * target.size(-1)
         nll = model.prior_nll(prediction, target).mean() / dim
         logdet = -encoded["logdet"][:, 1 : h + 1].mean() / dim
-        inv = torch.nn.functional.mse_loss(
-            model.inverse_dynamics(context, target).float(),
-            context_action.detach().float(),
-        )
+        inverse = model.inverse_dynamics(context, target).float()
+        if config["loss"].get("inverse_type") == "cross_entropy":
+            inv = torch.nn.functional.cross_entropy(inverse.flatten(0, 1), batch["action"][:, :h].long().flatten())
+        else:
+            inv = torch.nn.functional.mse_loss(inverse, context_action.detach().float())
         return dict(
             loss=nll + logdet + config["loss"]["inverse_weight"] * inv,
             prior_nll_loss=nll,
@@ -70,11 +71,11 @@ def losses(model, batch, config, sigreg, stage="fit"):
     pred = (prediction - target).square().mean()
     values = dict(loss=pred, pred_loss=pred)
     if config["model"] == "smwm" and config["loss"]["inverse_weight"]:
-        inv = (
-            (model.predict_action(z[:, :-1], z[:, 1:]) - batch["action"][:, :-1])
-            .square()
-            .mean()
-        )
+        inverse = model.predict_action(z[:, :-1], z[:, 1:])
+        if config["loss"].get("inverse_type") == "cross_entropy":
+            inv = torch.nn.functional.cross_entropy(inverse.flatten(0, 1), batch["action"][:, :-1].long().flatten())
+        else:
+            inv = (inverse - batch["action"][:, :-1]).square().mean()
         values["inv_loss"] = inv
         values["loss"] = values["loss"] + config["loss"]["inverse_weight"] * inv
     if config["loss"]["sigreg_weight"]:
@@ -143,6 +144,9 @@ class SaveEpoch(Callback):
 
 
 def train(config, data_root, output, resume=None):
+    if config["task"] == "boxing":
+        from boxing.training import train as train_boxing
+        return train_boxing(config, data_root, output, resume)
     import hdf5plugin  # Register compression used in the released Teleport data.
     from sklearn.preprocessing import StandardScaler
 

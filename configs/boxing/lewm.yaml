@@ -1,0 +1,86 @@
+model: lewm
+task: boxing
+seed: 3072
+epochs: 50
+schedule_epochs: 50
+image_size: 96
+history_size: 3
+frameskip: 5
+data:
+  revision: 27c9a711841d041eee4b68fe0745ef48fe324ce4
+  train: datasets/boxing/stochastic_rom_cpu_noise050_tempered_multickpt30/train.h5
+  validation: datasets/boxing/stochastic_rom_cpu_noise050_tempered_multickpt30/test.h5
+  manifest: null
+loader:
+  batch_size: 128
+  num_workers: 6
+  persistent_workers: true
+  pin_memory: true
+  prefetch_factor: 3
+optimizer:
+  lr: 5.0e-05
+  type: AdamW
+  weight_decay: 0.001
+trainer:
+  devices: 1
+  accelerator: gpu
+  precision: bf16
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+  val_check_interval: 1.0
+loss:
+  inverse_weight: 0.0
+  sigreg_weight: 0.09
+  validation_noise: true
+  sigreg:
+    knots: 17
+    num_proj: 1024
+  inverse_type: cross_entropy
+device_image_preprocessing: true
+architecture:
+  _target_: world_models.lewm_jepa.JEPA
+  action_encoder:
+    _target_: world_models.discrete.DiscreteActionEncoder
+    action_emb_dim: 32
+    emb_dim: 192
+    num_actions: 18
+  encoder:
+    _target_: world_models.vision.vit_tiny
+    image_size: 96
+    patch_size: 8
+    pretrained: false
+    size: tiny
+    use_mask_token: false
+  pred_proj:
+    _target_: world_models.lewm_module.MLP
+    hidden_dim: 2048
+    input_dim: 192
+    norm_fn:
+      _partial_: true
+      _target_: torch.nn.BatchNorm1d
+    output_dim: 192
+  predictor:
+    _target_: world_models.lewm_module.ARPredictor
+    depth: 6
+    dim_head: 64
+    dropout: 0.1
+    emb_dropout: 0.0
+    heads: 16
+    hidden_dim: 192
+    input_dim: 192
+    mlp_dim: 2048
+    num_frames: 3
+    output_dim: 192
+    auxiliary_hidden_dim: 256
+  projector:
+    _target_: world_models.lewm_module.MLP
+    hidden_dim: 2048
+    input_dim: 192
+    norm_fn:
+      _partial_: true
+      _target_: torch.nn.BatchNorm1d
+    output_dim: 192
+boxing_validation:
+  natural_size: 1280
+  num_workers: 2
+  terminal_negative_ratio: 4

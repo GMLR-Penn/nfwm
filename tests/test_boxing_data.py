@@ -11,11 +11,11 @@ import h5py
 import numpy as np
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_boxing_data():
-    path = REPO_ROOT / "nfwm" / "boxing_data.py"
+    path = REPO_ROOT / "boxing" / "data.py"
     spec = importlib.util.spec_from_file_location("atari_data_test", path)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None

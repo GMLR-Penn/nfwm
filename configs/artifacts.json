@@ -200,6 +200,120 @@
       "source_sha256": "3830e362e7b33cbbe1384c3a2974c1bbb5c33941bfe2308fa2b63ace6c74e280",
       "training_seed": 3072,
       "training_data_note": "Historical checkpoint trained on the original LIBERO collection; the released regenerated training data is used for new runs. Evaluation normalization is bundled from the original run."
+    },
+    {
+      "task": "boxing",
+      "model": "nfwm",
+      "epoch": 50,
+      "file": "checkpoints/boxing/nfwm/epoch_050.pt",
+      "bytes": 72758603,
+      "sha256": "9c7ee5f80d5c02ddb11d04aeb95c94035771362ad84493038af6708d1b427a20",
+      "source_sha256": "858e77c1105b03b839149eecbc662b962d24159b538e2b5c2630343e142f60b1",
+      "training_seed": 3072,
+      "revision": "b0161d41f287a52bbcdcee7adf7088e6ab622537",
+      "training_data_note": "50% P2-replacement tempered multi-PPO dataset; clean-input baselines; NFWM sigma=0.05.",
+      "companions": [
+        {
+          "role": "policy",
+          "file": "checkpoints/boxing/nfwm/policy_020000.pt",
+          "bytes": 7399276,
+          "sha256": "5bb52b3d429da1334f7f0648c05ab3cc5457120977603b526b16d7546f1781e4"
+        },
+        {
+          "role": "reward_head",
+          "file": "checkpoints/boxing/nfwm/predictor_head.pt",
+          "bytes": 207977,
+          "sha256": "ff61da674f9a3af50b67286a2ad78ddb2365164dd888c7b74acb4ab3f357890a"
+        },
+        {
+          "role": "calibration",
+          "file": "checkpoints/boxing/nfwm/termination_calibration.json",
+          "bytes": 3416,
+          "sha256": "d41b46d58154a184d0e115658b077bf76d6fa09c77eb746b4c625f329cb72b9e"
+        },
+        {
+          "role": "provenance",
+          "file": "checkpoints/boxing/nfwm/manifest.json",
+          "sha256": "85d7a206b7b233490b96ce623cc328b9acaefb239c165409442d7dfa6eac1d44",
+          "bytes": 1165
+        }
+      ]
+    },
+    {
+      "task": "boxing",
+      "model": "lewm",
+      "epoch": 50,
+      "file": "checkpoints/boxing/lewm/epoch_050.pt",
+      "bytes": 72155275,
+      "sha256": "35918969a719861f9def858c6fa72abde350fba26f3e1c5a6892432af3a5cfcc",
+      "source_sha256": "f65ebc053e5326fb79217787f6f47a593c3b086a3e4f2b6fa7329a353aedd37f",
+      "training_seed": 3072,
+      "revision": "b0161d41f287a52bbcdcee7adf7088e6ab622537",
+      "training_data_note": "50% P2-replacement tempered multi-PPO dataset; clean-input baselines; NFWM sigma=0.05.",
+      "companions": [
+        {
+          "role": "policy",
+          "file": "checkpoints/boxing/lewm/policy_020000.pt",
+          "bytes": 7399276,
+          "sha256": "4f4d0eb129b49785c5074e881fa175e6cf70671feaf8d5df5132a94d8e280d99"
+        },
+        {
+          "role": "reward_head",
+          "file": "checkpoints/boxing/lewm/predictor_head.pt",
+          "bytes": 207977,
+          "sha256": "0d7d58c8c42b1663eea8837bb710a369024f80e2d7244a0a03b387b18fcc8d6a"
+        },
+        {
+          "role": "calibration",
+          "file": "checkpoints/boxing/lewm/termination_calibration.json",
+          "bytes": 3430,
+          "sha256": "a63d61b0f4bf4b3be8cac64353db57eb9665d06863d92684ac9588798cb70044"
+        },
+        {
+          "role": "provenance",
+          "file": "checkpoints/boxing/lewm/manifest.json",
+          "sha256": "2a65a17775b9a0e74d6783ed6e2d8c3059fbf8b80ff049d9149fb255378f68ce",
+          "bytes": 1165
+        }
+      ]
+    },
+    {
+      "task": "boxing",
+      "model": "smwm",
+      "epoch": 50,
+      "file": "checkpoints/boxing/smwm/epoch_050.pt",
+      "bytes": 72833163,
+      "sha256": "4063037926843e6dea7d9007e0076dfde0a7f9292a2199576f6c7f4f773e6013",
+      "source_sha256": "dfbebf1da7b6dbd169a5e0fd3a474ef46a3e022584a526c4af9577b2bdc30384",
+      "training_seed": 3072,
+      "revision": "b0161d41f287a52bbcdcee7adf7088e6ab622537",
+      "training_data_note": "50% P2-replacement tempered multi-PPO dataset; clean-input baselines; NFWM sigma=0.05.",
+      "companions": [
+        {
+          "role": "policy",
+          "file": "checkpoints/boxing/smwm/policy_020000.pt",
+          "bytes": 7399276,
+          "sha256": "b3a87fde910351abe25f91bad09d825e5f12813d1b008e62814a6b9b8d1d0b86"
+        },
+        {
+          "role": "reward_head",
+          "file": "checkpoints/boxing/smwm/predictor_head.pt",
+          "bytes": 207977,
+          "sha256": "0036bd12bf37f444d93487288f321ada8c55a9d48b0734e81a52ad64fec34775"
+        },
+        {
+          "role": "calibration",
+          "file": "checkpoints/boxing/smwm/termination_calibration.json",
+          "bytes": 3405,
+          "sha256": "52d2764173e91797bc67708548076bc7a85f64f8911d8fb26a8e86d9eb89a051"
+        },
+        {
+          "role": "provenance",
+          "file": "checkpoints/boxing/smwm/manifest.json",
+          "sha256": "fdb12d7203166e650cd933a81441895a45cc03a986790a0842192f61a60ce3ba",
+          "bytes": 1165
+        }
+      ]
     }
   ],
   "checkpoint_revision": "4a6c0db3ec7e7a79e6e42b9049e5f2315390a9a1"

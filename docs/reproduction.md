@@ -1,5 +1,9 @@
 # Reproduction Protocol
 
+This page describes the six robotics tasks. [Stochastic Boxing](boxing.md)
+uses the same model implementations with discrete actions, 96x96 baseline
+encoders, and its own predictor-head/BC/imagination-RL YAML recipe.
+
 ## Models
 
 NFWM maps 96x96 RGB observations into 144 invertible 192-dimensional patch

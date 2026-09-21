@@ -46,15 +46,16 @@ class JEPA(nn.Module):
 
         return info
 
-    def predict(self, emb, act_emb):
+    def predict(self, emb, act_emb, return_aux=False):
         """Predict next state embedding
         emb: (B, T, D)
         act_emb: (B, T, A_emb)
         """
-        preds = self.predictor(emb, act_emb)
+        output = self.predictor(emb, act_emb, return_aux=True) if return_aux else self.predictor(emb, act_emb)
+        preds, auxiliary = output if return_aux else (output, None)
         preds = self.pred_proj(rearrange(preds, "b t d -> (b t) d"))
         preds = rearrange(preds, "(b t) d -> b t d", b=emb.size(0))
-        return preds
+        return (preds, auxiliary) if return_aux else preds
 
     ####################
     ## Inference only ##

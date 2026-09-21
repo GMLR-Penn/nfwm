@@ -31,7 +31,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(WORLD_MODEL_REPO))
 
-from actor_critic.latent_actor_critic import LatentActorCritic
+from boxing.policy import LatentActorCritic
 from boxing.stochastic.train_policy import FrozenWorldModel
 from boxing.model_adapters import load_model
 
@@ -56,9 +56,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--model", choices=("lewm", "smwm", "nfwm"))
     parser.add_argument("--world-model-checkpoint", type=Path)
-    parser.add_argument("--bundle", type=Path, help="Downloaded directory containing bundle.json")
     parser.add_argument("--reward-head", choices=("predictor",), default="predictor",
-                        help="Which policy to load from --bundle; reward heads are not used during real-env evaluation.")
+                        help="Reward heads are not used during real-environment evaluation.")
     actor_group = parser.add_mutually_exclusive_group()
     actor_group.add_argument("--actor-checkpoint", type=Path)
     actor_group.add_argument("--actor-run-dir", type=Path)
@@ -70,10 +69,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--num-episodes", type=int, default=50)
-    parser.add_argument("--seed-start", type=int, default=13_020_001)
+    parser.add_argument("--seed-start", type=int, default=32_020_001)
     parser.add_argument("--episode-batch-size", type=int, default=10)
-    parser.add_argument("--policy", choices=("greedy", "sample"), default="greedy")
-    parser.add_argument("--policy-seed", type=int, default=13_030_001)
+    parser.add_argument("--policy", choices=("greedy", "sample"), default="sample")
+    parser.add_argument("--policy-seed", type=int, default=32_030_001)
     parser.add_argument("--max-episode-steps", type=int, default=25_000)
     parser.add_argument("--bootstrap-samples", type=int, default=5_000)
     parser.add_argument(
@@ -83,25 +82,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
-    if args.bundle is not None:
-        from boxing.stochastic.checkpoint_bundle import load_bundle, bundle_file
-        bundle = load_bundle(args.bundle)
-        if args.actor_checkpoint is not None or args.actor_run_dir is not None or args.world_model_checkpoint is not None:
-            parser.error("--bundle cannot be combined with explicit checkpoint paths")
-        if args.model is not None and args.model != bundle['model']:
-            parser.error("--model does not match bundle")
-        args.model = bundle['model']
-        args.world_model_checkpoint = bundle_file(args.bundle, bundle['world_model_checkpoint'])
-        args.actor_checkpoint = bundle_file(args.bundle, bundle['policies'][args.reward_head])
-        noise = bundle['environment']['rom_opponent_noise_epsilon']
-        if args.rom_opponent_noise_epsilon is not None and args.rom_opponent_noise_epsilon != noise:
-            parser.error("Noise setting differs from bundle environment")
-        args.rom_opponent_noise_epsilon = noise
-    elif (args.model is None or args.world_model_checkpoint is None
-          or (args.actor_checkpoint is None and args.actor_run_dir is None)):
-        parser.error("Supply --bundle, or --model + --world-model-checkpoint + an actor checkpoint/run directory")
+    if (args.model is None or args.world_model_checkpoint is None
+            or (args.actor_checkpoint is None and args.actor_run_dir is None)):
+        parser.error("Supply model, world-model-checkpoint and actor-checkpoint/run-dir")
     if args.rom_opponent_noise_epsilon is None:
-        args.rom_opponent_noise_epsilon = 0.25
+        args.rom_opponent_noise_epsilon = 0.5
     return args
 
 

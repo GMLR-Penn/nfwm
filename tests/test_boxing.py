@@ -1,4 +1,5 @@
 """CPU contracts for the predictor-only reproduction path; no ROM/GPU required."""
+import yaml
 import copy
 import json
 from pathlib import Path
@@ -9,10 +10,10 @@ import pytest
 import torch
 from torch import nn
 
-from actor_critic.latent_actor_critic import LatentActorCritic
+from boxing.policy import LatentActorCritic
 from boxing.stochastic.bc_reference import conditional_kl, set_critic_warmup
 from boxing.stochastic.reward_heads import SCHEMA_VERSION, load_predictor_head, reset_predictor_head
-from boxing.stochastic.run_pipeline import Pipeline, choose_bc, evaluation_command, policy_command
+from boxing.stochastic.run_pipeline import Pipeline, choose_bc, command_identity, evaluation_command, policy_command
 from boxing.stochastic.select_reward_head import DEFAULT_GATE, cross_fit_gate, ranked_candidates
 from boxing.stochastic.termination_calibration import load_calibration
 from boxing.stochastic.train_reward_head import losses_for_predictions, predict_heads
@@ -89,19 +90,25 @@ def test_cross_fit_termination_gate_has_disjoint_episodes():
         cross_fit_gate(logits, targets, ids, [{"a", "b"}, {"b", "c", "d"}], 1000, rule)
 
 
-def test_matching_bc_does_not_read_heldout():
-    rule = {"minimum_return": 10, "maximum_return": 14, "max_model_gap": 3, "target_return": 12}
+def test_independent_bc_does_not_read_heldout():
+    rule = {"rule": "highest sampled DEV within 30K; every 1K; earliest tie"}
     rows = {m: [{"update": 100, "dev_mean_return": value, "heldout_return": -999}]
             for m, value in [("nfwm", 11.07), ("lewm", 12.63), ("smwm", 12.2)]}
     selected = choose_bc(rows, rule)
     assert selected["nfwm"]["dev_mean_return"] == 11.07
     rows["lewm"][0]["dev_mean_return"] = 45
-    with pytest.raises(ValueError, match="No BC triple"):
-        choose_bc(rows, rule)
+    assert choose_bc(rows, rule)["lewm"]["dev_mean_return"] == 45
+
+
+def test_stage_recovery_does_not_change_scientific_command():
+    wm = ["python", "-m", "world_models", "train", "--model", "nfwm"]
+    assert command_identity(wm + ["--resume", "/tmp/last.ckpt"]) == wm
+    policy = ["python", "train_policy.py", "--model", "nfwm"]
+    assert command_identity(policy + ["--resume", "--device", "cpu"]) == policy + ["--device", "cpu"]
 
 
 def test_protocol_commands_separate_bc_and_rl(tmp_path):
-    cfg = json.loads((Path(__file__).parents[1] / "stochastic/protocol.json").read_text())
+    cfg = yaml.safe_load((Path(__file__).parents[1] / "configs/boxing/pipeline.yaml").read_text())
     bc = policy_command(cfg, "nfwm", "world", "train", tmp_path, 10000, bc=True)
     rl = policy_command(cfg, "nfwm", "world", "train", tmp_path, 21000,
                         reference="bc", heads="head", calibration="cal")
@@ -110,7 +117,9 @@ def test_protocol_commands_separate_bc_and_rl(tmp_path):
     assert rl[rl.index("--bc-reference-kl-coefficient") + 1] == "0.1"
     assert rl[rl.index("--imagined-policy-input") + 1] == "mu"
     assert rl[rl.index("--critic-warmup-updates") + 1] == "1000"
-    for split, seed, count in [("dev", "13010001", "30"), ("heldout", "13020001", "50")]:
+    assert rl[rl.index("--hidden-dim") + 1] == "256"
+    assert bc[bc.index("--attention-layers") + 1] == "2"
+    for split, seed, count in [("dev", "32010001", "30"), ("heldout", "32020001", "50")]:
         cmd = evaluation_command(cfg, "nfwm", "world", "actor", tmp_path, split)
         assert cmd[cmd.index("--seed-start") + 1] == seed
         assert cmd[cmd.index("--num-episodes") + 1] == count
@@ -118,12 +127,12 @@ def test_protocol_commands_separate_bc_and_rl(tmp_path):
 
 def test_pipeline_rejects_changed_worlds_and_incomplete_budget(tmp_path):
     protocol = tmp_path / "protocol.json"
-    cfg = json.loads((Path(__file__).parents[1] / "stochastic/protocol.json").read_text())
+    cfg = yaml.safe_load((Path(__file__).parents[1] / "configs/boxing/pipeline.yaml").read_text())
     protocol.write_text(json.dumps(cfg))
     worlds = {m: str(tmp_path / f"{m}.pt") for m in ("nfwm", "lewm", "smwm")}
     provided = tmp_path / "provided_worlds.json"
     provided.write_text(json.dumps(worlds))
-    args = SimpleNamespace(protocol=protocol, output_dir=tmp_path, world_model_checkpoints=provided)
+    args = SimpleNamespace(protocol=protocol, output_dir=tmp_path, world_model_checkpoints=provided, models=["nfwm", "lewm", "smwm"])
     assert Pipeline(args).worlds == worlds
     (tmp_path / "world_models.json").write_text(json.dumps(worlds | {"nfwm": "different.pt"}))
     with pytest.raises(ValueError, match="change frozen"):
@@ -229,33 +238,3 @@ def test_reward_selection_rejects_bad_termination_then_audits_once(tmp_path, mon
     payload = torch.load(run / "selection/selected.pt", weights_only=False)
     assert "encoder_head_state_dict" not in payload
     assert (run / "selection/COMPLETE").exists()
-
-
-@pytest.mark.parametrize("model", ["nfwm", "lewm", "smwm"])
-def test_predictor_bundle_relocation_and_tamper_rejection(tmp_path, model):
-    from boxing.stochastic.checkpoint_bundle import export_bundle, load_bundle, sha256
-    world = tmp_path / "wm/checkpoints/world.pt"
-    world.parent.mkdir(parents=True)
-    torch.save({"weight": torch.zeros(1)}, world)
-    config = (world.parent.parent if model == "smwm" else world.parent) / "config.yaml"
-    config.write_text("model: {}\n")
-    head, bc, actor, cal = [tmp_path / n for n in ("head.pt", "bc.pt", "actor.pt", "cal.json")]
-    torch.save({"schema_version": SCHEMA_VERSION, "model_name": model,
-                "world_model_checkpoint_sha256": sha256(world), "predictor_head_state_dict": {}}, head)
-    cal.write_text(json.dumps({"schema_version": "boxing-termination-calibration-v1", "model_name": model,
-        "world_model_checkpoint_sha256": sha256(world), "auxiliary_head_checkpoint_sha256": sha256(head),
-        "audit_passed": True, "fit_episodes": ["a"], "audit_episodes": ["b"],
-        "heads": {"predictor": {"parameters": {"scale": 1, "bias": -6.9}}}}))
-    shared = {"schema_version": "frozen-world-model-latent-actor-critic-v1", "model_name": model,
-              "world_model_checkpoint_sha256": sha256(world)}
-    torch.save(shared | {"config": {"training_mode": "bc_only"}}, bc)
-    torch.save(shared | {"update": 21000, "auxiliary_head_checkpoint_sha256": sha256(head),
-        "config": {"training_mode": "actor_critic", "reward_head": "predictor", "critic_warmup_updates": 1000,
-                   "bc_reference_sha256": sha256(bc), "termination_calibration_sha256": sha256(cal)}}, actor)
-    export_bundle(model, world, head, cal, bc, actor, tmp_path / "bundle")
-    (tmp_path / "bundle").rename(tmp_path / "download")
-    manifest = load_bundle(tmp_path / "download")
-    assert manifest["policy_actor_updates"] == 20000 and set(manifest["policies"]) == {"predictor"}
-    (tmp_path / "download" / manifest["policies"]["predictor"]).write_bytes(b"bad")
-    with pytest.raises(ValueError, match="checksum"):
-        load_bundle(tmp_path / "download")

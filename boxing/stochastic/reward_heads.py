@@ -9,7 +9,7 @@ LEGACY_SCHEMA = "frozen-boxing-world-model-dual-reward-heads-v1"
 def predictor_head(model):
     head = getattr(getattr(model, "predictor", None), "auxiliary_head", None)
     if head is None:
-        raise ValueError("Expected predictor.auxiliary_head on the old Boxing architecture")
+        raise ValueError("Expected a configured predictor reward/termination head")
     return head
 
 

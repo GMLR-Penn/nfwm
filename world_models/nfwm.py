@@ -16,6 +16,7 @@ from .flow import (
     INV_SOFTPLUS_1,
 )
 from .reader import InverseDynamicsProbe
+from .discrete import DetachedRewardTerminationHead
 
 
 class InvertiblePatchEncoder(nn.Module):
@@ -121,6 +122,7 @@ class PatchARPredictor(nn.Module):
         dropout=0.1,
         emb_dropout=0.0,
         sigma_floor=1e-4,
+        auxiliary_hidden_dim=None,
     ):
         super().__init__()
         self.num_frames = num_frames
@@ -150,6 +152,8 @@ class PatchARPredictor(nn.Module):
             ]
         )
         self.norm = nn.LayerNorm(hidden_dim)
+        self.auxiliary_head = (DetachedRewardTerminationHead(hidden_dim, auxiliary_hidden_dim)
+                               if auxiliary_hidden_dim is not None else None)
         self.mu_out = nn.Linear(hidden_dim, self.output_dim)
         self.sigma_out = nn.Linear(hidden_dim, self.output_dim)
         nn.init.constant_(self.sigma_out.weight, 0)
@@ -173,7 +177,10 @@ class PatchARPredictor(nn.Module):
         sigma = (
             F.softplus(self.sigma_out(h).float() + INV_SOFTPLUS_1) + self.sigma_floor
         )
-        return dict(mu=mu, sigma=sigma.to(mu.dtype))
+        auxiliary = {}
+        if self.auxiliary_head is not None:
+            auxiliary = {k: v.mean(dim=2) for k, v in self.auxiliary_head(h).items()}
+        return dict(mu=mu, sigma=sigma.to(mu.dtype), **auxiliary)
 
 
 class NFWM(nn.Module):
@@ -217,6 +224,17 @@ class NFWM(nn.Module):
             inverse_dynamics_dropout,
         )
         self.rollout_prior_generator = None
+        self.rollout_sample_prior = True
+        self.rollout_prior_noise_scale = 1.0
+
+    def _sample_prior(self, prior):
+        """Boxing: sampled dynamics and a separate conditional-mean policy view."""
+        mu = prior["mu"][:, -1:]
+        if not self.rollout_sample_prior:
+            return mu, mu
+        eps = torch.randn(mu.shape, device=mu.device, dtype=mu.dtype,
+                          generator=self.rollout_prior_generator)
+        return mu + self.rollout_prior_noise_scale * prior["sigma"][:, -1:] * eps, mu
 
     def encode(self, info, force_noise=None):
         pixels = info["pixels"].float()

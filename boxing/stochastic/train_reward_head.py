@@ -24,12 +24,9 @@ from torch.utils.data import DataLoader
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
-NFWM_DIR = REPO_ROOT / "nfwm"
-for directory in (SCRIPT_DIR, REPO_ROOT, NFWM_DIR, REPO_ROOT / 'boxing'):
-    if str(directory) not in sys.path:
-        sys.path.insert(0, str(directory))
+sys.path.insert(0, str(REPO_ROOT))
 
-from boxing_data import (  # noqa: E402
+from boxing.data import (  # noqa: E402
     BoxingDataset,
     LocalityBatchSampler,
     make_boxing_validation_loaders,
@@ -57,7 +54,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--termination-pos-weight", type=float, default=1000.0)
     parser.add_argument(
         "--nfwm-noisy-frame-probability", type=float, default=1.0,
-        help="Fraction of NFWM head-training frames encoded with the WM's pixel/register noise; 0 reproduces legacy clean-only heads.",
+        help="Fraction of NFWM head-training frames encoded with the WM's image noise; the release uses 1.",
     )
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--natural-val-size", type=int, default=1280)

@@ -1,10 +1,10 @@
 """Portable supplied-data pipeline: WM -> predictor head -> BC -> imagination RL.
 
-Each stage runs in a separate process, so legacy model imports cannot collide.
+Each stage runs in a separate process, releasing its model and data workers.
 No PPO training, collection, data rewriting, GPU scheduling or remote writes.
 """
 import argparse
-import itertools
+import yaml
 import json
 import os
 from pathlib import Path
@@ -14,14 +14,14 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from boxing.checkpoint_bundle import sha256
+from boxing.export_release import sha as sha256
 
 MODELS = ("nfwm", "lewm", "smwm")
 HERE = Path(__file__).resolve().parent
 
 
 def read(path):
-    return json.loads(Path(path).read_text())
+    return yaml.safe_load(Path(path).read_text())
 
 
 def write(path, payload):
@@ -33,20 +33,25 @@ def write(path, payload):
 
 
 def choose_bc(candidates, rule):
-    eligible = {m: [r for r in candidates[m]
-                    if rule["minimum_return"] <= r["dev_mean_return"] <= rule["maximum_return"]
-                    and r["dev_mean_return"] > 0] for m in MODELS}
-    feasible = []
-    for triple in itertools.product(*(eligible[m] for m in MODELS)):
-        scores = [r["dev_mean_return"] for r in triple]
-        gap = max(scores) - min(scores)
-        if gap <= rule["max_model_gap"]:
-            objective = (abs(sum(scores) / 3 - rule["target_return"]), gap,
-                         sum(r["update"] for r in triple))
-            feasible.append((objective, dict(zip(MODELS, triple))))
-    if not feasible:
-        raise ValueError("No BC triple meets the predeclared positive, near-12, matched-return gate")
-    return min(feasible, key=lambda item: item[0])[1]
+    """Fixed 30K budget, sampled DEV every 1K, independent per-model selection."""
+    if any(not rows for rows in candidates.values()):
+        raise ValueError("Missing BC candidates")
+    return {m: min(rows, key=lambda row: (-row["dev_mean_return"], row["update"]))
+            for m, rows in candidates.items()}
+
+
+def command_identity(command):
+    """Ignore recovery flags, including the WM trainer's checkpoint argument."""
+    identity, index = [], 0
+    while index < len(command):
+        if command[index] == "--resume":
+            index += 1
+            if index < len(command) and not command[index].startswith("--"):
+                index += 1
+        else:
+            identity.append(command[index])
+            index += 1
+    return identity
 
 
 def policy_command(config, model, world, train, output, updates, *, bc=False, reference=None,
@@ -68,6 +73,8 @@ def policy_command(config, model, world, train, output, updates, *, bc=False, re
            "--behavior-cloning-coefficient", str(config["bc"]["coefficient"]) if bc else "0",
            "--action-prior-kl-coefficient", "0", "--max-grad-norm", str(p["max_grad_norm"]),
            "--checkpoint-every", str(checkpoint_every), "--log-every", "10"]
+    for key, value in config["actor_critic"].items():
+        cmd += ["--" + key.replace("_", "-"), str(value)]
     if bc:
         cmd += ["--scratch-bc-run-id", str(Path(output).resolve())]
     else:
@@ -99,6 +106,7 @@ class Pipeline:
     def __init__(self, args):
         self.args, self.config, self.out = args, read(args.protocol), args.output_dir.resolve()
         self.worlds = {}
+        self.models = tuple(args.models)
         self.env = os.environ | {"PYTHONUNBUFFERED": "1", "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}
         p = self.config["policy"]
         if (p["actor_updates"] <= 0 or p["dev_every_actor_updates"] <= 0
@@ -113,8 +121,8 @@ class Pipeline:
         if args.world_model_checkpoints:
             self.worlds = {m: str(Path(p).expanduser().resolve())
                            for m, p in read(args.world_model_checkpoints).items()}
-            if set(self.worlds) != set(MODELS):
-                raise ValueError("Supply one world-model checkpoint for each of nfwm/lewm/smwm")
+            if set(self.worlds) != set(self.models):
+                raise ValueError("Supply one world-model checkpoint for each requested model")
             saved = self.out / "world_models.json"
             if saved.exists() and any(self.worlds.get(m) != p for m, p in read(saved).items()):
                 raise ValueError("Cannot change frozen world models within an existing run")
@@ -124,10 +132,10 @@ class Pipeline:
     def stage(self, label, command, env=None):
         receipt = self.out / "stages" / (label + ".json")
         # --resume is recovery bookkeeping, not a new scientific configuration.
-        identity = [a for a in command if a != "--resume"]
+        identity = command_identity(command)
         if receipt.exists():
             prior = read(receipt)
-            if [a for a in prior["command"] if a != "--resume"] != identity:
+            if command_identity(prior["command"]) != identity:
                 raise ValueError("Existing stage command changed: " + label)
             if prior.get("exit_code") == 0:
                 return
@@ -145,7 +153,7 @@ class Pipeline:
 
     def audit_inputs(self):
         import h5py
-        manifest = read(ROOT / "boxing/stochastic_boxing_dataset.json")
+        manifest = read(ROOT / "configs/boxing/dataset.json")
         checks = {}
         for split, path in (("train", self.args.train_dataset), ("test", self.args.validation_dataset)):
             path = path.resolve()
@@ -168,34 +176,32 @@ class Pipeline:
             write(self.out / "world_models.json", self.worlds)
 
     def wm(self):
-        for model in MODELS:
+        for model in self.models:
             if model in self.worlds:
                 if not Path(self.worlds[model]).is_file():
                     raise FileNotFoundError(self.worlds[model])
                 continue
             dest = self.out / "world_models" / model
-            env = self.env | {"MODEL": model, "NFWM_ROOT": str(ROOT),
-                              "TRAIN_H5": str(self.args.train_dataset.resolve()),
-                              "VAL_H5": str(self.args.validation_dataset.resolve()), "RUNS_ROOT": str(dest),
-                              "STABLEWM_HOME": str(dest), "NFWM_RUNTIME_ROOT": str(dest / "runtime"),
-                              "LOCAL_DATASET_DIR": str(dest), "WANDB_DIR": str(dest / "wandb"),
-                              "RUN_ID": model + "_boxing", "MAX_EPOCHS": str(self.config["world_model"]["epochs"]),
-                              "PYTHON": sys.executable}
-            cmd = ["bash", str(ROOT / "launch/train_boxing.sh"),
-                   f'loader.batch_size={self.config["world_model"]["batch_size"]}',
-                   f'seed={self.config["world_model"]["seed"]}']
-            self.stage(model + "_wm", cmd, env)
-            pattern = "last.ckpt" if model == "smwm" else f'weights_epoch_{self.config["world_model"]["epochs"]}.pt'
-            found = list(dest.rglob(pattern))
-            if len(found) != 1:
-                raise RuntimeError(f"Expected one final world-model checkpoint, found {found}")
+            cmd = [sys.executable, "-m", "world_models", "train", "--task", "boxing", "--model", model,
+                   "--data-root", str(self.args.data_root.resolve()), "--output", str(dest)]
+            if self.args.wm_config:
+                if len(self.models) != 1:
+                    raise ValueError("A custom WM config requires one model")
+                cmd += ["--config", str(self.args.wm_config.resolve())]
+            resume = dest / "resume/last.ckpt"
+            if resume.exists():
+                cmd += ["--resume", str(resume)]
+            self.stage(model + "_wm", cmd)
+            found = [dest / f"epoch_{self.config['world_model']['epochs']:03d}.pt"]
+            if not found[0].is_file():
+                raise FileNotFoundError(found[0])
             self.worlds[model] = str(found[0].resolve())
             write(self.out / "world_models.json", self.worlds)
         write(self.out / "world_models.json", self.worlds)
 
     def heads(self):
         p = self.config["reward_head"]
-        for model in MODELS:
+        for model in self.models:
             dest = self.out / "reward_heads" / model
             cmd = [sys.executable, str(HERE / "train_reward_head.py"), "--model", model,
                    "--world-model-checkpoint", self.worlds[model], "--train-dataset", str(self.args.train_dataset.resolve()),
@@ -224,7 +230,7 @@ class Pipeline:
 
     def bc(self):
         candidates = {}
-        for model in MODELS:
+        for model in self.models:
             dest = self.out / "bc" / model / "training"
             plan = self.config["bc"]["plans"][model]
             cmd = policy_command(self.config, model, self.worlds[model], self.args.train_dataset.resolve(), dest,
@@ -239,11 +245,7 @@ class Pipeline:
                 candidates[model].append({"update": update, "checkpoint": str(cp),
                                            "sha256": sha256(cp), "dev_mean_return": result["mean_return"]})
         write(self.out / "bc_candidates.json", candidates)
-        try:
-            chosen = choose_bc(candidates, self.config["bc"]["selection"])
-        except ValueError:
-            write(self.out / "BC_NEEDS_REVIEW.json", {"reason": "No near-12 matching BC triple; no RL launched"})
-            raise
+        chosen = choose_bc(candidates, self.config["bc"]["selection"])
         lock = self.out / "bc_selection.json"
         selection = {"selected": chosen, "heldout_used_for_selection": False, "rule": self.config["bc"]["selection"]}
         if lock.exists() and read(lock) != selection:
@@ -253,7 +255,7 @@ class Pipeline:
     def rl(self):
         selection = read(self.out / "bc_selection.json")["selected"]
         p = self.config["policy"]
-        for model in MODELS:
+        for model in self.models:
             reference = selection[model]
             if sha256(reference["checkpoint"]) != reference["sha256"]:
                 raise ValueError("Selected BC weights changed")
@@ -277,7 +279,7 @@ class Pipeline:
 
     def eval(self):
         chosen = read(self.out / "bc_selection.json")["selected"]
-        for model in MODELS:
+        for model in self.models:
             dest = self.out / "policies" / model
             history = read(dest / "selection_history.json")
             if history[-1]["actor_updates"] != self.config["policy"]["actor_updates"]:
@@ -299,41 +301,33 @@ class Pipeline:
                   "dev_selected_is_bc": best["actor_updates"] == 0, "heldout_used_for_selection": False,
                   "training_seeds": [self.config["policy"]["seed"]]})
 
-    def export(self):
-        chosen = read(self.out / "bc_selection.json")["selected"]
-        for model in MODELS:
-            result = read(self.out / "policies" / model / "result.json")
-            heads = self.out / "reward_heads" / model / "selection"
-            self.stage(model + "_bundle", [sys.executable, str(HERE / "checkpoint_bundle.py"), "--model", model,
-                       "--world-model-checkpoint", self.worlds[model], "--head-checkpoint", str(heads / "selected.pt"),
-                       "--calibration", str(heads / "termination_calibration.json"),
-                       "--bc-checkpoint", chosen[model]["checkpoint"], "--actor-checkpoint", result["last"]["checkpoint"],
-                       "--output-dir", str(self.out / "bundles" / model)])
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--train-dataset", type=Path, required=True)
     parser.add_argument("--validation-dataset", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--protocol", type=Path, default=HERE / "protocol.json")
+    parser.add_argument("--protocol", type=Path, default=ROOT / "configs/boxing/pipeline.yaml")
     parser.add_argument("--world-model-checkpoints", type=Path, help="Optional JSON mapping nfwm/lewm/smwm to frozen final checkpoints")
-    parser.add_argument("--stage", choices=("all", "wm", "heads", "bc", "rl", "eval", "export"), default="all")
+    parser.add_argument("--stage", choices=("all", "wm", "heads", "bc", "rl", "eval"), default="all")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--rom-path", type=Path)
     parser.add_argument("--dry-run", action="store_true", help="Print the protocol and stages without training or creating files")
+    parser.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--wm-config", type=Path)
     args = parser.parse_args()
     pipeline = Pipeline(args)
     if args.dry_run:
-        print(json.dumps({"stages": ["wm", "heads", "bc", "rl", "eval", "export"], "protocol": pipeline.config,
+        print(json.dumps({"stages": ["wm", "heads", "bc", "rl", "eval"], "protocol": pipeline.config,
                           "world_model_reuse": pipeline.worlds, "output": str(pipeline.out)}, indent=2))
         return
     pipeline.audit_inputs()
-    stages = ("wm", "heads", "bc", "rl", "eval", "export") if args.stage == "all" else (args.stage,)
+    stages = ("wm", "heads", "bc", "rl", "eval") if args.stage == "all" else (args.stage,)
     try:
         for stage in stages:
-            if stage != "wm" and set(pipeline.worlds) != set(MODELS):
-                raise ValueError("Run the WM stage or supply all three --world-model-checkpoints")
+            if stage != "wm" and set(pipeline.worlds) != set(pipeline.models):
+                raise ValueError("Run the WM stage or supply --world-model-checkpoints for the requested models")
             getattr(pipeline, stage)()
         write(pipeline.out / "status.json", {"status": "complete", "completed_stages": stages})
     except BaseException as exc:

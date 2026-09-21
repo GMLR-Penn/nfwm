@@ -2,11 +2,11 @@
 
 Visual world modeling with invertible representations and action-conditioned
 prediction. This repository provides NFWM, LeWM, and SMWM training and evaluation
-on PushT, Cube, Reacher, TwoRoom, Teleport TwoRoom V5, and LIBERO.
+on PushT, Cube, Reacher, TwoRoom, Teleport TwoRoom V5, LIBERO, and Stochastic Boxing.
 
 [Datasets and checkpoints](https://huggingface.co/datasets/PeterLiZijia/nfwm)
 | [Reproduction protocol](docs/reproduction.md)
-| [Stochastic Boxing](boxing/stochastic/README.md)
+| [Stochastic Boxing recipe](docs/boxing.md)
 
 ## Quick Start
 
@@ -26,7 +26,7 @@ python -m world_models evaluate --task pusht --model nfwm \
 ```
 
 Use `--model lewm` or `--model smwm` for either baseline. Use `--task cube`,
-`reacher`, `tworoom`, `teleport`, or `libero` for another environment.
+`reacher`, `tworoom`, `teleport`, `libero`, or `boxing` for another environment.
 Downloads are task-specific, revision-pinned, resumable through Hugging Face,
 and SHA-256 verified. No cluster paths or Slurm installation are needed.
 
@@ -67,6 +67,13 @@ workers, and a context window of up to three frames.
 | TwoRoom | 10 | 0.1 | 0.05 |
 | Teleport V5 | 150 | 1 | 0.05 |
 | LIBERO | 30 | 10 | 0.08 |
+| Stochastic Boxing | 50 | 0.1 (categorical CE) | 0.05 (NFWM only) |
+
+Boxing adds frozen predictor reward/termination training, scratch BC (30K,
+sampled DEV selection), and imagination RL (20K, KL=0.1). Run the complete
+pipeline with `train --task boxing --model nfwm --stage all`. Its released
+policies use final 20K checkpoints; NFWM uses conditional-mean policy inputs
+while dynamics remain sampled. See [the full recipe](docs/boxing.md).
 
 ## Evaluate
 
@@ -110,17 +117,17 @@ configs/
   planning/               evaluation protocols
   artifacts.json          checkpoint inventory and integrity hashes
 tests/                    model and protocol regression checks
-boxing/                   separately maintained Boxing workflow
+boxing/                   discrete actions, latent policy, reward stages, Atari runtime
 ```
 
-The Boxing pipeline and its existing compatibility backend are preserved.
-Boxing datasets, reward/policy training, and evaluation are documented in
-[boxing/stochastic/README.md](boxing/stochastic/README.md); they use their own
-environment requirements and are not silently routed through the robotics
-presets above.
+Boxing uses the same canonical world-model files and CLI, with task-specific
+YAML under `configs/boxing/`. Install its additional environment dependencies
+with `pip install -r requirements-boxing.txt`. Its unchanged 50% P2-replacement
+dataset and WM/reward/final-policy checkpoints are on the same Hugging Face
+repository. Evaluation is sampled closed-loop actor execution, not CEM.
 
 ```bash
-python -m pytest tests/test_release.py -q
+python -m pytest tests/ -q
 ```
 
 See [release validation](docs/validation.md) for the numerical-equivalence and

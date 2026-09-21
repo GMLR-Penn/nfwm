@@ -52,8 +52,8 @@ class LatentActorCritic(nn.Module):
     """Categorical actor and scalar critic over one-to-three latent states.
 
     The module never averages latent tokens. Two learned queries independently
-    extract policy and value features with cross-attention. NFWM patch and
-    register tokens are intentionally passed through the exact same path.
+    extract policy and value features with cross-attention. NFWM patch tokens
+    and baseline vector features use this same attention backbone.
     """
 
     def __init__(

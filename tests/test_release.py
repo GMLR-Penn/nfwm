@@ -19,12 +19,12 @@ torch.set_num_threads(1)
 
 
 def test_presets():
-    for task in ["pusht", "cube", "reacher", "tworoom", "teleport", "libero"]:
+    for task in ["pusht", "cube", "reacher", "tworoom", "teleport", "libero", "boxing"]:
         for model in ["nfwm", "lewm", "smwm"]:
             cfg = yaml.safe_load(
                 (ROOT / "configs" / task / f"{model}.yaml").read_text()
             )
-            assert cfg["epochs"] == ({"teleport": 150, "libero": 30}.get(task, 10))
+            assert cfg["epochs"] == ({"teleport": 150, "libero": 30, "boxing": 50}.get(task, 10))
             assert cfg["loader"]["batch_size"] == 128
             assert cfg["loader"]["num_workers"] == 6
             assert cfg["history_size"] == 3 and cfg["frameskip"] == 5
@@ -49,13 +49,18 @@ def test_content_noise():
 def test_artifact_inventory():
     registry = json.loads((ROOT / "configs/artifacts.json").read_text())
     entries = registry["checkpoints"]
-    assert len(entries) == 18
-    assert len({(e["task"], e["model"]) for e in entries}) == 18
+    assert len(entries) == 21
+    assert len({(e["task"], e["model"]) for e in entries}) == 21
     assert len(registry["checkpoint_revision"]) == 40
     for entry in entries:
         assert len(entry["sha256"]) == 64
         assert not Path(entry["file"]).is_absolute()
-        assert entry["epoch"] == {"teleport": 150, "libero": 30}.get(entry["task"], 10)
+        assert entry["epoch"] == {"teleport": 150, "libero": 30, "boxing": 50}.get(entry["task"], 10)
+        if entry["task"] == "boxing":
+            assert len(entry["revision"]) == 40
+            companions = entry["companions"]
+            assert {a["role"] for a in companions} == {"policy", "reward_head", "calibration", "provenance"}
+            assert all(len(a["sha256"]) == 64 and not Path(a["file"]).is_absolute() for a in companions)
 
 
 def test_integrity_failure_is_non_destructive(tmp_path):

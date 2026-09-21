@@ -66,7 +66,7 @@ class RomOpponentBoxingEnv(gym.Env[np.ndarray, int]):
         rom_path: str | Path,
         *,
         seed: int,
-        noise_epsilon: float = 0.25,
+        noise_epsilon: float = 0.5,
         noise_seed_offset: int = 1_000_003,
         noop_max: int = 30,
         fire_reset: bool = True,

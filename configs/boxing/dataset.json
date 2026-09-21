@@ -1,0 +1,42 @@
+{
+  "repo_id": "PeterLiZijia/nfwm",
+  "repo_type": "dataset",
+  "revision": "27c9a711841d041eee4b68fe0745ef48fe324ce4",
+  "directory": "datasets/boxing/stochastic_rom_cpu_noise050_tempered_multickpt30",
+  "url": "https://huggingface.co/datasets/PeterLiZijia/nfwm/tree/main/datasets/boxing/stochastic_rom_cpu_noise050_tempered_multickpt30",
+  "schema_version": "boxing-rgb-episodes-v1",
+  "observation_shape": [
+    96,
+    96,
+    3
+  ],
+  "num_actions": 18,
+  "frameskip": 5,
+  "repeat_action_probability": 0.0,
+  "opponent_noise_epsilon": 0.5,
+  "opponent_noise_frequency": "each emulator microframe",
+  "materialized": true,
+  "episode_disjoint": true,
+  "model_preset": "boxing",
+  "splits": {
+    "train": {
+      "filename": "train.h5",
+      "transitions": 930868,
+      "episodes": 660,
+      "sha256": "33298528960356966999b2ddcac5f93afed7a20e6b5c011fb1bea1bddbbf9ce2",
+      "size_bytes": 2243167857
+    },
+    "test": {
+      "filename": "test.h5",
+      "transitions": 98760,
+      "episodes": 70,
+      "sha256": "5d837eb9d5ba1636ce8a2c3aadb87d236cdec7d0227ef758640a45d54ce6d559",
+      "size_bytes": 237980500
+    }
+  },
+  "supporting_files": [
+    "README.md",
+    "SHA256SUMS",
+    "dataset_manifest.json"
+  ]
+}

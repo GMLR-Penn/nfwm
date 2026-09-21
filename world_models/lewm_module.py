@@ -173,7 +173,7 @@ class Transformer(nn.Module):
                 block_class(hidden_dim, heads, dim_head, mlp_dim, dropout)
             )
 
-    def forward(self, x, c=None):
+    def forward(self, x, c=None, return_hidden=False):
 
         if hasattr(self, "input_proj"):
             x = self.input_proj(x)
@@ -185,9 +185,11 @@ class Transformer(nn.Module):
             x = block(x) if isinstance(block, Block) else block(x, c)
         x = self.norm(x)
 
+        hidden = x
+
         if hasattr(self, "output_proj"):
             x = self.output_proj(x)
-        return x
+        return (x, hidden) if return_hidden else x
 
 
 class Embedder(nn.Module):
@@ -277,8 +279,11 @@ class ARPredictor(nn.Module):
         dim_head=64,
         dropout=0.0,
         emb_dropout=0.0,
+        auxiliary_hidden_dim=None,
     ):
         super().__init__()
+        from .discrete import DetachedRewardTerminationHead
+        self.num_frames = int(num_frames)
         self.pos_embedding = nn.Parameter(torch.randn(1, num_frames, input_dim))
         self.dropout = nn.Dropout(emb_dropout)
         self.transformer = Transformer(
@@ -292,8 +297,10 @@ class ARPredictor(nn.Module):
             dropout,
             block_class=ConditionalBlock,
         )
+        self.auxiliary_head = (DetachedRewardTerminationHead(hidden_dim, auxiliary_hidden_dim)
+                               if auxiliary_hidden_dim is not None else None)
 
-    def forward(self, x, c):
+    def forward(self, x, c, return_aux=False):
         """
         x: (B, T, d)
         c: (B, T, act_dim)
@@ -301,5 +308,9 @@ class ARPredictor(nn.Module):
         T = x.size(1)
         x = x + self.pos_embedding[:, :T]
         x = self.dropout(x)
-        x = self.transformer(x, c)
-        return x
+        if return_aux:
+            if self.auxiliary_head is None:
+                raise ValueError("No transition head configured")
+            x, hidden = self.transformer(x, c, return_hidden=True)
+            return x, self.auxiliary_head(hidden)
+        return self.transformer(x, c)

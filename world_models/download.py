@@ -40,8 +40,11 @@ def download(task, model, root, training=False):
     def get(name, revision):
         return Path(hf_hub_download(filename=name, revision=revision, **common))
 
-    path = get(entry["file"], registry["checkpoint_revision"])
+    checkpoint_revision = entry.get("revision", registry["checkpoint_revision"])
+    path = get(entry["file"], checkpoint_revision)
     verify_file(path, entry["sha256"])
+    for artifact in entry.get("companions", []):
+        verify_file(get(artifact["file"], checkpoint_revision), artifact["sha256"])
     cfg = yaml.safe_load((ROOT / "configs" / task / f"{model}.yaml").read_text())
     files = set()
     if task == "libero":
@@ -53,7 +56,7 @@ def download(task, model, root, training=False):
             "put_the_white_mug_on_the_plate_two_objects.bddl",
         ]:
             files.add(plan["pool"] + "/" + name)
-    else:
+    elif task != "boxing":
         files.update(
             [
                 cfg["data"].get("evaluation", cfg["data"]["validation"]),
@@ -62,7 +65,7 @@ def download(task, model, root, training=False):
         )
     if training:
         files.update([cfg["data"]["train"], cfg["data"]["validation"]])
-    revision = registry["data_revision"]
+    revision = cfg["data"].get("revision", registry["data_revision"])
     checksum_path = get("SHA256SUMS", revision)
     checksums = {}
     for line in checksum_path.read_text().splitlines():

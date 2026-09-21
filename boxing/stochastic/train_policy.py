@@ -29,7 +29,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(WORLD_MODEL_REPO))
 
-from actor_critic.latent_actor_critic import LatentActorCritic
+from boxing.policy import LatentActorCritic
 from boxing.stochastic.policy_support import RNG_VERSION, stream_seed, encoding_rng, tensor_digest, gradient_diagnostics, check_resume_protocol
 from boxing.stochastic.bc_reference import setup_bc_reference, set_critic_warmup, conditional_kl, actor_digest
 from boxing.model_adapters import load_model
@@ -65,9 +65,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--nfwm-encode-noise", action=argparse.BooleanOptionalAction, default=True,
-                        help="Match NFWM WM-training pixel/register noise at every real-observation encoding; --no-nfwm-encode-noise is legacy only.")
+                        help="Match NFWM WM-training image noise at every real-observation encoding; enabled in the release.")
     parser.add_argument("--imagined-policy-input", choices=("sample", "mu"), default="sample",
-                        help="NFWM-only mu ablation: actor/critic read conditional means during imagination; dynamics and rewards keep the sampled trajectory.")
+                        help="The release pipeline selects mu for NFWM: actor/critic read conditional means while dynamics and rewards keep sampled states.")
     parser.add_argument("--termination-calibration", default=None,
                         help="Independently audited calibration JSON for the exact frozen head weights.")
     parser.add_argument("--allow-uncalibrated-termination", action="store_true",
@@ -115,8 +115,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--return-range-high-percentile", type=float, default=95.0)
     parser.add_argument("--return-range-min-scale", type=float, default=1.0)
     parser.add_argument("--value-coefficient", type=float, default=0.5)
-    parser.add_argument("--behavior-cloning-coefficient", type=float, default=0.5)
-    parser.add_argument("--action-prior-kl-coefficient", type=float, default=0.1)
+    parser.add_argument("--behavior-cloning-coefficient", type=float, default=0.0)
+    parser.add_argument("--action-prior-kl-coefficient", type=float, default=0.0)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--checkpoint-every", type=int, default=100)
