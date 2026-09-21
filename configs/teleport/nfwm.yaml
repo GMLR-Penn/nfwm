@@ -1,0 +1,93 @@
+model: nfwm
+task: teleport
+seed: 3072
+epochs: 150
+schedule_epochs: 150
+image_size: 96
+history_size: 3
+frameskip: 5
+data:
+  train: datasets/teleport/v5_exact_train.h5
+  validation: null
+  manifest: datasets/teleport/fixed_y/eval_manifest.json
+  split_seed: 3072
+  train_fraction: 0.9
+  evaluation: datasets/teleport/fixed_y/eval.h5
+  keys_to_load:
+  - pixels
+  - action
+  - proprio
+  keys_to_cache:
+  - action
+  - proprio
+loader:
+  batch_size: 128
+  num_workers: 6
+  persistent_workers: true
+  prefetch_factor: 3
+  pin_memory: true
+optimizer:
+  type: AdamW
+  lr: 5.0e-05
+  weight_decay: 0.001
+trainer:
+  devices: 1
+  accelerator: gpu
+  precision: bf16
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+  val_check_interval: 1.0
+loss:
+  inverse_weight: 1.0
+  validation_noise: true
+device_image_preprocessing: false
+architecture:
+  noise_std: 0.05
+  reader_num_queries: 8
+  reader_depth: 2
+  reader_heads: 3
+  reader_dim_head: 64
+  reader_mlp_dim: 768
+  reader_dropout: 0.0
+  inverse_dynamics_hidden_dim: 128
+  inverse_dynamics_action_dim: 192
+  inverse_dynamics_dropout: 0.0
+  _target_: world_models.nfwm.NFWM
+  encoder:
+    _target_: world_models.nfwm.InvertiblePatchEncoder
+    image_size: 96
+    patch_size: 8
+    in_channels: 3
+    hidden_dim: 192
+    layers_per_block:
+    - 3
+    - 3
+    - 3
+    - 3
+    heads: 3
+    dim_head: 64
+    mlp_dim: 768
+    dropout: 0.0
+    soft_clip: 4.0
+    use_softplus_scale: true
+    sigma_min: 0.1
+  predictor:
+    _target_: world_models.nfwm.PatchARPredictor
+    image_size: 96
+    patch_size: 8
+    in_channels: 3
+    num_frames: 3
+    input_dim: 192
+    hidden_dim: 192
+    output_dim: 192
+    depth: 6
+    heads: 16
+    mlp_dim: 2048
+    dim_head: 64
+    dropout: 0.1
+    emb_dropout: 0.0
+    sigma_floor: 0.0001
+  action_encoder:
+    _target_: world_models.lewm_module.Embedder
+    input_dim: 10
+    emb_dim: 192

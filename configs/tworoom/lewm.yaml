@@ -1,0 +1,85 @@
+model: lewm
+task: tworoom
+seed: 3072
+epochs: 10
+schedule_epochs: 25
+image_size: 224
+history_size: 3
+frameskip: 5
+data:
+  train: datasets/tworooms/train.h5
+  validation: datasets/tworooms/eval.h5
+  manifest: datasets/tworooms/eval_manifest.json
+  split_seed: 3072
+  train_fraction: null
+  keys_to_load:
+  - pixels
+  - action
+  - proprio
+  keys_to_cache:
+  - action
+  - proprio
+loader:
+  batch_size: 128
+  num_workers: 6
+  persistent_workers: true
+  prefetch_factor: 3
+  pin_memory: true
+optimizer:
+  type: AdamW
+  lr: 5.0e-05
+  weight_decay: 0.001
+trainer:
+  devices: 1
+  accelerator: gpu
+  precision: bf16
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+  val_check_interval: 1.0
+loss:
+  sigreg_weight: 0.09
+  sigreg:
+    knots: 17
+    num_proj: 1024
+device_image_preprocessing: true
+architecture:
+  _target_: world_models.lewm_jepa.JEPA
+  encoder:
+    _target_: world_models.vision.vit_tiny
+    size: tiny
+    patch_size: 14
+    image_size: 224
+    pretrained: false
+    use_mask_token: false
+  predictor:
+    _target_: world_models.lewm_module.ARPredictor
+    num_frames: 3
+    input_dim: 192
+    hidden_dim: 192
+    output_dim: 192
+    depth: 6
+    heads: 16
+    mlp_dim: 2048
+    dim_head: 64
+    dropout: 0.1
+    emb_dropout: 0.0
+  action_encoder:
+    _target_: world_models.lewm_module.Embedder
+    input_dim: 10
+    emb_dim: 192
+  projector:
+    _target_: world_models.lewm_module.MLP
+    input_dim: 192
+    output_dim: 192
+    hidden_dim: 2048
+    norm_fn:
+      _target_: torch.nn.BatchNorm1d
+      _partial_: true
+  pred_proj:
+    _target_: world_models.lewm_module.MLP
+    input_dim: 192
+    output_dim: 192
+    hidden_dim: 2048
+    norm_fn:
+      _target_: torch.nn.BatchNorm1d
+      _partial_: true

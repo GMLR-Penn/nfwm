@@ -14,6 +14,9 @@ __pycache__/
 outputs/
 runtime/
 bundles/
+artifacts/
+third_party/
+.pytest_cache/
 .venv/
 **/outputs/
 .hydra/

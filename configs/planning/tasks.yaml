@@ -1,0 +1,95 @@
+pusht:
+  process_keys:
+  - action
+  - proprio
+  - state
+  world:
+    env_name: swm/PushT-v1
+  callables:
+  - method: _set_state
+    args:
+      state:
+        value: state
+  - method: _set_goal_state
+    args:
+      goal_state:
+        value: goal_state
+reacher:
+  process_keys:
+  - action
+  world:
+    env_name: swm/ReacherDMControl-v0
+    task: qpos_match
+  callables:
+  - method: set_state
+    args:
+      qpos:
+        value: qpos
+      qvel:
+        value: qvel
+  - method: set_target_qpos
+    args:
+      target_qpos:
+        value: goal_qpos
+cube:
+  process_keys:
+  - action
+  world:
+    env_name: swm/OGBCube-v0
+    env_type: single
+    ob_type: states
+    multiview: false
+    width: 224
+    height: 224
+    visualize_info: false
+    terminate_at_goal: true
+  callables:
+  - method: set_state
+    args:
+      qpos:
+        value: qpos
+      qvel:
+        value: qvel
+  - method: set_target_pos
+    args:
+      cube_id:
+        value: 0
+        in_dataset: false
+      target_pos:
+        value: goal_privileged_block_0_pos
+      target_quat:
+        value: goal_privileged_block_0_quat
+tworoom:
+  process_keys:
+  - action
+  - proprio
+  world:
+    env_name: swm/TwoRoom-v1
+  callables:
+  - method: _set_state
+    args:
+      state:
+        value: proprio
+  - method: _set_goal_state
+    args:
+      goal_state:
+        value: goal_proprio
+teleport:
+  process_keys:
+  - action
+  - proprio
+  world:
+    env_name: nfwm/TeleportTwoRoom-v0
+  callables:
+  - method: _set_state
+    args:
+      state:
+        value: proprio
+  - method: _set_goal_state
+    args:
+      goal_state:
+        value: goal_proprio
+  - method: _set_teleport_episode
+    args:
+      episode_idx:
+        value: ep_idx

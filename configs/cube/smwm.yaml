@@ -1,0 +1,93 @@
+model: smwm
+task: cube
+seed: 0
+epochs: 10
+schedule_epochs: 25
+image_size: 224
+history_size: 3
+frameskip: 5
+data:
+  train: datasets/cube/train.h5
+  validation: datasets/cube/eval.h5
+  manifest: datasets/cube/eval_manifest.json
+  split_seed: 3072
+  train_fraction: null
+  keys_to_load:
+  - pixels
+  - action
+  - observation
+  - proprio
+  keys_to_cache:
+  - action
+  - observation
+loader:
+  batch_size: 128
+  num_workers: 6
+  persistent_workers: true
+  prefetch_factor: 4
+  pin_memory: true
+optimizer:
+  type: AdamW
+  lr: 0.0001
+  weight_decay: 0.001
+trainer:
+  devices: 1
+  accelerator: gpu
+  precision: bf16
+  gradient_clip_val: 1.0
+  val_check_interval: 500
+  limit_val_batches: 10
+  log_every_n_steps: 25
+loss:
+  inverse_weight: 1.0
+  sigreg_weight: 0.0
+  sigreg:
+    knots: 17
+    num_proj: 1024
+device_image_preprocessing: false
+architecture:
+  _target_: world_models.smwm_jepa.JEPA
+  encoder:
+    _target_: world_models.vision.vit_tiny
+    size: tiny
+    patch_size: 14
+    image_size: 224
+    pretrained: false
+    use_mask_token: false
+  predictor:
+    _target_: world_models.smwm_module.ARPredictor
+    num_frames: 3
+    input_dim: 192
+    hidden_dim: 192
+    output_dim: 192
+    depth: 6
+    heads: 16
+    mlp_dim: 2048
+    dim_head: 64
+    dropout: 0.1
+    emb_dropout: 0.0
+  action_encoder:
+    _target_: world_models.smwm_module.Embedder
+    input_dim: 25
+    emb_dim: 192
+  projector:
+    _target_: world_models.smwm_module.MLP
+    input_dim: 192
+    output_dim: 192
+    hidden_dim: 2048
+    norm_fn:
+      _target_: torch.nn.BatchNorm1d
+      _partial_: true
+  pred_proj:
+    _target_: world_models.smwm_module.MLP
+    input_dim: 192
+    output_dim: 192
+    hidden_dim: 2048
+    norm_fn:
+      _target_: torch.nn.BatchNorm1d
+      _partial_: true
+  inverse_model:
+    _target_: world_models.smwm_module.InverseModel
+    embed_dim: 192
+    action_dim: 25
+    hidden_dim: 256

@@ -1,0 +1,206 @@
+{
+  "repo_id": "PeterLiZijia/nfwm",
+  "repo_type": "dataset",
+  "data_revision": "8ad3c38c6a9c4a50a8ac83627f71b7d6105fc8e5",
+  "checkpoints": [
+    {
+      "task": "pusht",
+      "model": "nfwm",
+      "epoch": 10,
+      "file": "checkpoints/pusht/nfwm/epoch_010.pt",
+      "sha256": "c4380c4b2a931a42223affa311934bab94f4bb73b7cf8a69d716e17ebef909ee",
+      "bytes": 72595211,
+      "source_sha256": "7341048373b2d654baa085badb64fbeb417045ffd8937efe2b078dd7b0a03410",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "pusht",
+      "model": "lewm",
+      "epoch": 10,
+      "file": "checkpoints/pusht/lewm/epoch_010.pt",
+      "sha256": "ab78af4201ad46b677ea2cfd0618765fbaa2f5ad06dbaa353501bfb9f0f72f90",
+      "bytes": 72295307,
+      "source_sha256": "0916be97a18efa35ac98547688d8d71e80dd4a204d94641ffb345252a762bdb2",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "pusht",
+      "model": "smwm",
+      "epoch": 10,
+      "file": "checkpoints/pusht/smwm/epoch_010.pt",
+      "sha256": "94c4e4a05cd9bcdbf4901f960aab6ab048ded446b138a0cb5dd54f5e248fda89",
+      "bytes": 72941899,
+      "source_sha256": "89faefcdfe0b93d2968d778d7b383ec8112f4bc0c80aa22679971c05d51b9997",
+      "training_seed": 0,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "cube",
+      "model": "nfwm",
+      "epoch": 10,
+      "file": "checkpoints/cube/nfwm/epoch_010.pt",
+      "sha256": "13ce2db0402f03a980147f364fc6b14c238e61981709f8fbc60f4be1071e2308",
+      "bytes": 72595339,
+      "source_sha256": "92beba621e55d34bc897b122fe909d6306963dc4768f2d8fabc27d862954f38e",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "cube",
+      "model": "lewm",
+      "epoch": 10,
+      "file": "checkpoints/cube/lewm/epoch_010.pt",
+      "sha256": "0e68f4ccd3a76799c3e09c2679b62b32379b120ad5f844339786de9f94c92170",
+      "bytes": 72295435,
+      "source_sha256": "ff4828ce4ead8ea1756ac9d1616f40ce51f2bb7c4c145aa8778253fdeb30908f",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "cube",
+      "model": "smwm",
+      "epoch": 10,
+      "file": "checkpoints/cube/smwm/epoch_010.pt",
+      "sha256": "0687ded4f05de13986cb72ba7f3a03f5f4c6c9f46f5ffec43e43935f7f57bd62",
+      "bytes": 72957451,
+      "source_sha256": "c093dafe50d94a87503d6f56e6f8d2c5ec3c47e7a695781398436f044711c13d",
+      "training_seed": 0,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "reacher",
+      "model": "nfwm",
+      "epoch": 10,
+      "file": "checkpoints/reacher/nfwm/epoch_010.pt",
+      "sha256": "d99881875d91f428d81e231265ba245f7f11621bd15ef6bbb5ae0f1a18ce4a31",
+      "bytes": 72594635,
+      "source_sha256": "f3269d01cba7c12c4fc37080436a3f217c3419aa4bcbbcfcf42115ad315eb1d2",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "reacher",
+      "model": "lewm",
+      "epoch": 10,
+      "file": "checkpoints/reacher/lewm/epoch_010.pt",
+      "sha256": "aaa50d5b861a16286f45ac2e6a8265cd2f073ee6980c006ef5a14d405b751149",
+      "bytes": 72294731,
+      "source_sha256": "2c28fbfebbe91a92bd8c7260cd60c80bda6aceb622bc8b6695dbe9d4e4dedade",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "reacher",
+      "model": "smwm",
+      "epoch": 10,
+      "file": "checkpoints/reacher/smwm/epoch_010.pt",
+      "sha256": "5e8fa690deed17bebc0b9335ac81bd9dac750689eabf11a176ba0ec469f55565",
+      "bytes": 72941323,
+      "source_sha256": "ddf7a40652ed102f6fb60a8297292c9abc810cbdd36deb0452d6c3cd352a3441",
+      "training_seed": 0,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "tworoom",
+      "model": "nfwm",
+      "epoch": 10,
+      "file": "checkpoints/tworoom/nfwm/epoch_010.pt",
+      "sha256": "33a2f2802858230d5888970b31e3eb054c4143787511e8f0077bb724ed32f879",
+      "bytes": 72594827,
+      "source_sha256": "56908e9d13531be7ee12a8051669e21ecfc650431fc392f22caeafc8ce1457bc",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "tworoom",
+      "model": "lewm",
+      "epoch": 10,
+      "file": "checkpoints/tworoom/lewm/epoch_010.pt",
+      "sha256": "eb4f6905d1df8028b80f4b7bd214deba582effcb22aaafd57cdd7787d3d660a1",
+      "bytes": 72294859,
+      "source_sha256": "e78ffb4b11bc04f712e1d501c5be9151bc4f92bf9adc7b170901f96e995e7aa5",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "tworoom",
+      "model": "smwm",
+      "epoch": 10,
+      "file": "checkpoints/tworoom/smwm/epoch_010.pt",
+      "sha256": "e875aea466731149d3b7e519935ac97d440e127404e18e2e6c0b17b544d94d80",
+      "bytes": 72941515,
+      "source_sha256": "f9dbec69e00312c41a83f986ccb53635ccfd74b44a208a8b13af1760bb981c73",
+      "training_seed": 0,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "teleport",
+      "model": "nfwm",
+      "epoch": 150,
+      "file": "checkpoints/teleport/nfwm/epoch_150.pt",
+      "sha256": "7f753913d2f5f0dddfec9698b210e6da9cfe5ca6a40c8d3333c7f658af5f30f9",
+      "bytes": 72594827,
+      "source_sha256": "97803a5d42fe4b2ad8c5296a7a0adf4de6a5f4b05a16955f6dcddb48df432f59",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "teleport",
+      "model": "lewm",
+      "epoch": 150,
+      "file": "checkpoints/teleport/lewm/epoch_150.pt",
+      "sha256": "5c94631b34bb16cba57c9f606e9fc986333987700284f5aea9ff63d4528b3e56",
+      "bytes": 72294859,
+      "source_sha256": "0682fde2ec5e5e09b9eb9ede380ecaee4213791fb26c2ea57f8e472929de13cd",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "teleport",
+      "model": "smwm",
+      "epoch": 150,
+      "file": "checkpoints/teleport/smwm/epoch_150.pt",
+      "sha256": "68c92cbe8b846955349abd9dbd6377f057bb3128ceb19d2111645be8383bfef4",
+      "bytes": 72941579,
+      "source_sha256": "77d0a7088bc938602b8c6653079af5be620e8c55f486e6b22a8c95cc615d6414",
+      "training_seed": 0,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "libero",
+      "model": "nfwm",
+      "epoch": 30,
+      "file": "checkpoints/libero/nfwm/epoch_030.pt",
+      "sha256": "949e03f3da041ecdd7416678feb190dfa94444c0660a60200cb01fe687fe4ffa",
+      "bytes": 72595723,
+      "source_sha256": "7cabd132ee607dc7a496d11d0909bc4cfe0f3e697fe2b979d021876a42f7d4d3",
+      "training_seed": 3072,
+      "training_data_note": "Released training data matches the source run."
+    },
+    {
+      "task": "libero",
+      "model": "lewm",
+      "epoch": 30,
+      "file": "checkpoints/libero/lewm/epoch_030.pt",
+      "sha256": "2c9c49a079620a789d42e72bc8316b5572e1924f16acf53da9aa74be9b8c0f42",
+      "bytes": 72295819,
+      "source_sha256": "239a44bea8de9bf92d6d59cf1221b801dce2a132ab9622dbb96a78efc5e28e99",
+      "training_seed": 3072,
+      "training_data_note": "Historical checkpoint trained on the original LIBERO collection; the released regenerated training data is used for new runs. Evaluation normalization is bundled from the original run."
+    },
+    {
+      "task": "libero",
+      "model": "smwm",
+      "epoch": 30,
+      "file": "checkpoints/libero/smwm/epoch_030.pt",
+      "sha256": "99aa70fded7eb6b5f28200606bb63aff7409154993f4cfa4a6ad77d2f41c8bd7",
+      "bytes": 72968267,
+      "source_sha256": "3830e362e7b33cbbe1384c3a2974c1bbb5c33941bfe2308fa2b63ace6c74e280",
+      "training_seed": 3072,
+      "training_data_note": "Historical checkpoint trained on the original LIBERO collection; the released regenerated training data is used for new runs. Evaluation normalization is bundled from the original run."
+    }
+  ],
+  "checkpoint_revision": "4a6c0db3ec7e7a79e6e42b9049e5f2315390a9a1"
+}

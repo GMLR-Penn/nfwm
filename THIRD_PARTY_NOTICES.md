@@ -2,6 +2,14 @@
 
 The LeWM and SMWM snapshots retain their respective upstream MIT licenses in
 `models/lewm/LICENSE` and `models/smwm/LICENSE`.
+The baseline modules in `world_models/lewm_*.py` and
+`world_models/smwm_*.py` derive from those same upstream projects and are
+covered by the corresponding retained notices. Shared baseline transformer
+code is kept in `world_models/lewm_module.py`.
+
+Flow and attention code in `world_models/flow.py` and its NFWM integration
+derive from the existing NFWM implementation. Its retained MIT notice is in
+`nfwm/LICENSE`.
 
 The ordinary Atari reset protocol in `boxing/envs/__init__.py` follows the
 NoopResetEnv/FireResetEnv wrappers distributed with CleanRL and Stable Baselines.

@@ -1,0 +1,12 @@
+# Install PyTorch for your CUDA runtime before installing these requirements.
+-r requirements-core.txt
+torch==2.10.0
+torchvision==0.25.0
+transformers==5.2.0
+gymnasium==1.2.3
+pygame==2.6.1
+pymunk==7.2.0
+shapely
+dm-control==1.0.36
+mujoco==3.4.0
+ogbench==1.2.1
