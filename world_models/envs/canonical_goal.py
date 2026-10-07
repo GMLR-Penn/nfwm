@@ -47,6 +47,8 @@ class CanonicalTeleportGoalDataset:
             )
 
         self.renderer = environment_class(render_target=False)
+        # Initialize cached door geometry independently of the evaluated branch.
+        self.renderer.reset(seed=0)
         self.rendered_goal_count = 0
 
     def __len__(self):
