@@ -46,6 +46,8 @@ def download(task, model, root, training=False):
     for artifact in entry.get("companions", []):
         verify_file(get(artifact["file"], checkpoint_revision), artifact["sha256"])
     cfg = yaml.safe_load((ROOT / "configs" / task / f"{model}.yaml").read_text())
+    revision = cfg["data"].get("revision", registry["data_revision"])
+    evaluation_files = set()
     files = set()
     if task == "libero":
         plan = yaml.safe_load((ROOT / "configs/planning/libero.yaml").read_text())
@@ -55,7 +57,7 @@ def download(task, model, root, training=False):
             "candidate_outcomes_tailpad5.h5",
             "put_the_white_mug_on_the_plate_two_objects.bddl",
         ]:
-            files.add(plan["pool"] + "/" + name)
+            evaluation_files.add(plan["pool"] + "/" + name)
     elif task != "boxing":
         files.update(
             [
@@ -65,17 +67,24 @@ def download(task, model, root, training=False):
         )
     if training:
         files.update([cfg["data"]["train"], cfg["data"]["validation"]])
-    revision = cfg["data"].get("revision", registry["data_revision"])
-    checksum_path = get("SHA256SUMS", revision)
+    revisions = {name: revision for name in files if name}
+    if evaluation_files:
+        revisions.update(
+            {name: plan.get("data_revision", revision) for name in evaluation_files}
+        )
     checksums = {}
-    for line in checksum_path.read_text().splitlines():
-        if line.strip():
-            digest, name = line.split(maxsplit=1)
-            checksums[name.lstrip("*")] = digest
-    for name in sorted(f for f in files if f):
-        if name not in checksums:
+    for name, file_revision in sorted(revisions.items()):
+        if file_revision not in checksums:
+            checksum_path = get("SHA256SUMS", file_revision)
+            checksums[file_revision] = {}
+            for line in checksum_path.read_text().splitlines():
+                if line.strip():
+                    digest, filename = line.split(maxsplit=1)
+                    checksums[file_revision][filename.lstrip("*")] = digest
+        expected = checksums[file_revision]
+        if name not in expected:
             raise ValueError(f"No published checksum for {name}")
-        path = get(name, revision)
-        verify_file(path, checksums[name])
+        path = get(name, file_revision)
+        verify_file(path, expected[name])
         print(f"Verified {name}", flush=True)
     print(f"Artifacts ready: {root}")

@@ -21,6 +21,34 @@ def pad_actions(actions, block):
     return np.concatenate([actions, hold])
 
 
+def terminal_goal(data, group):
+    required = (
+        "episode_goal_pixels", "terminal_goal_complete", "episode_seed",
+        "ep_offset", "ep_len",
+    )
+    if any(key not in data for key in required):
+        raise ValueError("LIBERO test data must include per-episode terminal goals")
+    if not bool(data.attrs.get("terminal_goals_complete", False)):
+        raise ValueError("LIBERO terminal goals are incomplete")
+    index = int(group.attrs["episode_index"])
+    count = len(data["episode_seed"])
+    goals = data["episode_goal_pixels"]
+    if goals.shape != (count, *data["pixels"].shape[1:]) or goals.dtype != np.uint8:
+        raise ValueError("Invalid LIBERO terminal goal image layout")
+    if not 0 <= index < count:
+        raise ValueError("Candidate episode index is outside the test dataset")
+    for key, attr in (
+        ("episode_seed", "episode_seed"),
+        ("ep_offset", "episode_offset"),
+        ("ep_len", "episode_length"),
+    ):
+        if int(data[key][index]) != int(group.attrs[attr]):
+            raise ValueError(f"Candidate episode does not match test data: {attr}")
+    if not bool(data["terminal_goal_complete"][index]):
+        raise ValueError(f"Incomplete terminal goal for episode {index}")
+    return np.asarray(goals[index])
+
+
 @torch.inference_mode()
 def evaluate(model, bundle, data_root, protocol, device, output):
     cfg = bundle["config"]
@@ -72,6 +100,7 @@ def evaluate(model, bundle, data_root, protocol, device, output):
                     or not truth.attrs["complete"]
                 ):
                     raise ValueError(f"Incomplete or mismatched outcomes: {name}")
+                goal_pixels = terminal_goal(data, group)
                 start = np.asarray(data["pixels"][int(group.attrs["episode_offset"])])
                 observation = reset_uniform_episode(
                     env,
@@ -88,7 +117,7 @@ def evaluate(model, bundle, data_root, protocol, device, output):
                 start = actual
                 current = preprocess_image(start, cfg["image_size"], device)
                 goal = preprocess_image(
-                    data["pixels"][int(group.attrs["goal_row"])],
+                    goal_pixels,
                     cfg["image_size"],
                     device,
                 )

@@ -9,7 +9,8 @@ camera_size: 128
 control_freq: 20
 env_horizon: 500
 pool: datasets/libero/evaluation/pi05_noisy_candidates_success30_20260914
+data_revision: be04b35f50d8e675a4008d763a0e74f4fd7609dc
 sha256:
   pi05_noisy_candidates.h5: c3a4bb8320d053b6755b95b33a0239a846fb6ee53fd4cb7d2756acfaa0703459
   candidate_outcomes_tailpad5.h5: 33f5097182101da941b257b6f66a6e8ac9493ec18b870418c8ad55c930e3648b
-  test_success50.h5: 1947400326aee8cdce6ebc569b2f155dee9fec0d561bbfea9eddfe48bbba8d04
+  test_success50.h5: f9fbad604adec8414872344e3695fe31772614fd88c546a2b783d3a28b2d617e
