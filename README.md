@@ -2,7 +2,7 @@
 
 Visual world modeling with invertible representations and action-conditioned
 prediction. This repository provides NFWM, LeWM, and SMWM training and evaluation
-on PushT, Cube, Reacher, TwoRoom, Teleport TwoRoom V5, LIBERO, and Stochastic Boxing.
+on PushT, Cube, Reacher, TwoRoom, Teleport TwoRoom, LIBERO, and Stochastic Boxing.
 
 [Datasets and checkpoints](https://huggingface.co/datasets/PeterLiZijia/nfwm)
 | [Reproduction protocol](docs/reproduction.md)
