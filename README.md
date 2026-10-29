@@ -1,14 +1,90 @@
-# NFWM
+<p align="center">
+  <img src="assets/readme/nfwm-mark.svg" width="72" height="72" alt="NFWM logo">
+</p>
+
+<h1 align="center">NFWM</h1>
+<h3 align="center">Normalizing Flows are Capable World Models</h3>
+
+<p align="center">
+  <strong>Invertible representations. Stochastic futures. Planning in latent space.</strong>
+</p>
+
+<p align="center">
+  Zijia Li · Yong-Hyun Park · Jiatao Gu<br>
+  University of Pennsylvania
+</p>
+
+<p align="center">
+  <a href="https://github.com/peter-lizijia/NFWM-Project-Page"><img src="https://img.shields.io/badge/Project_Page-repository-2563EB?style=flat-square" alt="Project Page repository"></a>
+  <a href="https://huggingface.co/datasets/PeterLiZijia/nfwm"><img src="https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-Datasets-F5C542?style=flat-square" alt="Hugging Face datasets"></a>
+  <a href="https://huggingface.co/datasets/PeterLiZijia/nfwm/blob/main/checkpoints/README.md"><img src="https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-Checkpoints-0F766E?style=flat-square" alt="Pretrained checkpoints"></a>
+  <img src="https://img.shields.io/badge/arXiv-coming_soon-6B7280?style=flat-square" alt="arXiv link coming soon">
+</p>
+
+<!-- Replace the unlinked arXiv badge when the paper URL is available.
+     Project Page intentionally links to its repository until a live URL is supplied. -->
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#demos">Demos</a> ·
+  <a href="#train">Training</a> ·
+  <a href="#evaluate">Evaluation</a> ·
+  <a href="docs/reproduction.md">Reproduction guide</a>
+</p>
+
+---
 
 Visual world modeling with invertible representations and action-conditioned
 prediction. This repository provides NFWM, LeWM, and SMWM training and evaluation
 on PushT, Cube, Reacher, TwoRoom, Teleport TwoRoom, LIBERO, and Stochastic Boxing.
 
-[Datasets and checkpoints](https://huggingface.co/datasets/PeterLiZijia/nfwm)
-| [Reproduction protocol](docs/reproduction.md)
-| [Stochastic Boxing recipe](docs/boxing.md)
+| 🧩 Preserve information | 🎲 Model uncertainty | 🎯 Plan and act |
+|---|---|---|
+| An invertible encoder maps observations to latent states and back. | An action-conditioned predictor models a distribution over future states. | Evaluate with latent-space planning, action selection, or an imagination-trained policy. |
 
-## Quick Start
+<a id="demos"></a>
+## 🎬 A Glimpse of NFWM
+
+<p align="center">
+  <img src="assets/readme/pusht-planning.gif" width="800" alt="Recorded PushT example: CEM candidate paths, expert reference, goal, then simulator execution">
+</p>
+
+<p align="center"><strong>From candidate plans to execution.</strong> A recorded PushT example with CEM candidate paths, an expert reference, and the goal. Earlier candidates fade to gray.</p>
+
+<details>
+<summary><strong>Two possible futures from the same context</strong></summary>
+
+<p align="center">
+  <img src="assets/readme/teleport-futures.gif" width="720" alt="NFWM decoded upper and lower Teleport futures under the same context and action sequence">
+</p>
+
+The same context and actions can produce upper- and lower-branch imagined
+futures. These are selected qualitative samples, not a mode-frequency estimate.
+Score denoising is used only to display the model predictions.
+
+See the [Project Page repository](https://github.com/peter-lizijia/NFWM-Project-Page)
+for more demonstrations and [media provenance](assets/readme/README.md) for
+the sources and presentation details.
+
+</details>
+
+<details>
+<summary><strong>How the model fits together</strong></summary>
+
+<p align="center">
+  <img src="assets/readme/method.png" width="560" alt="NFWM overview: invertible observation encoders and an action-conditioned probabilistic predictor trained with exact likelihood">
+</p>
+
+NFWM jointly learns an invertible observation representation and a probabilistic
+dynamics predictor. The inverse encoder turns predicted latents back into
+observations. Auxiliary inverse-dynamics supervision shapes the representation
+for goal comparison. See the [reproduction guide](docs/reproduction.md) for
+implementation and evaluation details.
+
+</details>
+
+<a id="quick-start"></a>
+## 🚀 Quick Start
 
 Use Python 3.10 and a CUDA-compatible PyTorch installation. Run commands from the
 checkout root:
@@ -35,7 +111,8 @@ space before downloading training data: the complete collection is large.
 For headless environment rendering, set `MUJOCO_GL=egl` and
 `PYOPENGL_PLATFORM=egl`; software rendering may require `osmesa` instead.
 
-## Train
+<a id="train"></a>
+## 🏋️ Train
 
 ```bash
 python -m world_models download --task pusht --model nfwm \
@@ -75,7 +152,15 @@ pipeline with `train --task boxing --model nfwm --stage all`. Its released
 policies use final 20K checkpoints; NFWM uses conditional-mean policy inputs
 while dynamics remain sampled. See [the full recipe](docs/boxing.md).
 
-## Evaluate
+<a id="evaluate"></a>
+## 🎯 Evaluate
+
+| Environment | Evaluation workflow | Configuration |
+|---|---|---|
+| PushT, Cube, Reacher, TwoRoom | CEM planning on fixed held-out slices | [Planning presets](configs/planning/) |
+| Teleport | Paired Fixed-Y, open-loop CEM planning | [Protocol](docs/reproduction.md) |
+| LIBERO | Fixed-pool action selection and simulator replay | [Environment setup](docs/reproduction.md#libero-environment) |
+| Stochastic Boxing | Closed-loop learned-policy execution | [Boxing recipe](docs/boxing.md) |
 
 Planning settings live in `configs/planning/`. The standard tasks use the
 released episode-disjoint split and identical fixed planning slices across
@@ -98,7 +183,8 @@ task success predicate, not an image-distance threshold.
 See [the protocol and provenance notes](docs/reproduction.md) before interpreting
 historical checkpoints, changing seeds, or comparing new training runs.
 
-## Code Layout
+<a id="code-layout"></a>
+## 🗂️ Code Layout
 
 ```text
 world_models/
@@ -130,8 +216,19 @@ repository. Evaluation is sampled closed-loop actor execution, not CEM.
 python -m pytest tests/ -q
 ```
 
-See [release validation](docs/validation.md) for the numerical-equivalence and
-end-to-end checks performed before publication.
+## 📚 Documentation
+
+| Guide | Contents |
+|---|---|
+| [Reproduction](docs/reproduction.md) | Dataset splits, environment setup, preprocessing, and evaluation protocols |
+| [Pretrained checkpoints](https://huggingface.co/datasets/PeterLiZijia/nfwm/blob/main/checkpoints/README.md) | Downloadable model bundles and checkpoint provenance |
+| [Stochastic Boxing](docs/boxing.md) | World model, reward heads, behavioral cloning, and imagination RL |
+| [Release validation](docs/validation.md) | Numerical-equivalence and end-to-end checks performed before publication |
+
+## 🤝 Acknowledgments
+
+This release includes [LeWM](https://github.com/lucas-maes/le-wm) and
+[SMWM](https://github.com/petr-ivashkov/sensorimotor-world-model) baselines.
 
 LeWM/SMWM code retains its upstream licenses. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
