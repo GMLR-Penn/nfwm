@@ -10,13 +10,17 @@
 </p>
 
 <p align="center">
-  Zijia Li · Yong-Hyun Park · Jiatao Gu<br>
-  University of Pennsylvania
+  <strong>Zijia Li</strong><sup>1,*</sup> ·
+  <strong>Yong-Hyun Park</strong><sup>1,*</sup> ·
+  <strong>Shusheng Yang</strong><sup>2</sup> ·
+  <strong>Jiatao Gu</strong><sup>1,&dagger;</sup><br>
+  <sup>1</sup>University of Pennsylvania &nbsp; <sup>2</sup>New York University<br>
+  <sup>*</sup>Equal contribution. &nbsp; <sup>&dagger;</sup>Corresponding author.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/arXiv-coming_soon-6B7280?style=flat-square" alt="arXiv link coming soon">
-  <a href="https://github.com/peter-lizijia/NFWM-Project-Page"><img src="https://img.shields.io/badge/Project_Page-2563EB?style=flat-square" alt="Project Page"></a>
+  <a href="https://github.com/peter-lizijia/NFWM-Project-Page"><img src="https://img.shields.io/badge/Project_Page-Website-2563EB?style=flat-square" alt="Project Page: Website"></a>
   <a href="https://huggingface.co/datasets/PeterLiZijia/nfwm"><img src="https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-Datasets-F5C542?style=flat-square" alt="Hugging Face datasets"></a>
   <a href="https://huggingface.co/datasets/PeterLiZijia/nfwm/blob/main/checkpoints/README.md"><img src="https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-Checkpoints-0F766E?style=flat-square" alt="Pretrained checkpoints"></a>
 </p>
