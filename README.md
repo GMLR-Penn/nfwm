@@ -15,10 +15,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/peter-lizijia/NFWM-Project-Page"><img src="https://img.shields.io/badge/Project_Page-repository-2563EB?style=flat-square" alt="Project Page repository"></a>
+  <img src="https://img.shields.io/badge/arXiv-coming_soon-6B7280?style=flat-square" alt="arXiv link coming soon">
+  <a href="https://github.com/peter-lizijia/NFWM-Project-Page"><img src="https://img.shields.io/badge/Project_Page-2563EB?style=flat-square" alt="Project Page"></a>
   <a href="https://huggingface.co/datasets/PeterLiZijia/nfwm"><img src="https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-Datasets-F5C542?style=flat-square" alt="Hugging Face datasets"></a>
   <a href="https://huggingface.co/datasets/PeterLiZijia/nfwm/blob/main/checkpoints/README.md"><img src="https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-Checkpoints-0F766E?style=flat-square" alt="Pretrained checkpoints"></a>
-  <img src="https://img.shields.io/badge/arXiv-coming_soon-6B7280?style=flat-square" alt="arXiv link coming soon">
 </p>
 
 <!-- Replace the unlinked arXiv badge when the paper URL is available.
