@@ -175,13 +175,13 @@ while dynamics remain sampled. See [the full recipe](docs/boxing.md).
 | Environment | Evaluation workflow | Configuration |
 |---|---|---|
 | PushT, Cube, Reacher, TwoRoom | CEM planning on fixed held-out slices | [Planning presets](configs/planning/) |
-| Teleport | Paired Fixed-Y, open-loop CEM planning | [Protocol](docs/reproduction.md) |
+| Teleport | Open-loop CEM planning on paired branch cases | [Protocol](docs/reproduction.md) |
 | LIBERO | Fixed-pool action selection and simulator replay | [Environment setup](docs/reproduction.md#libero-environment) |
 | Stochastic Boxing | Closed-loop learned-policy execution | [Boxing recipe](docs/boxing.md) |
 
 Planning settings live in `configs/planning/`. The standard tasks use the
 released episode-disjoint split and identical fixed planning slices across
-models. Teleport uses V5 training data and paired Fixed-Y evaluation.
+models. Teleport evaluates paired upper- and lower-branch cases.
 Results include the protocol, evaluation seed, checkpoint epoch, and timing.
 
 LIBERO evaluates full-task action selection on the fixed pool of 50 scenes

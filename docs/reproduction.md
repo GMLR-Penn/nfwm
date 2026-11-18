@@ -45,9 +45,9 @@ wrist image or proprioception.
 Internal clip validation splits, where configured, consume the training seed's
 generator before shuffled sampling, as in the source trainer. External held-out
 episode splits are fixed on disk. Changing `--seed` never rewrites those files.
-SMWM's Teleport training validation uses the archived variable-target file
+SMWM's Teleport training validation uses the archived validation file
 `datasets/teleport/training_validation.h5`. This is separate from the paired
-Fixed-Y planning test and does not change its manifest.
+planning test and does not change its manifest.
 `schedule_epochs` preserves the source run's learning-rate schedule horizon,
 which can exceed the release's stopping epoch. For example, stopping an
 existing 25-epoch schedule at epoch 10 is not equivalent to shortening that
@@ -75,7 +75,7 @@ bound clipping is added to the source CEM search.
 
 PushT, Cube, Reacher, and TwoRoom have a 50-raw-step execution budget with a
 25-step receding horizon. Teleport executes one 25-step open-loop plan. Its
-50 cases are 25 upper/lower pairs, with target y=112 and variable target x.
+50 cases are 25 upper/lower pairs.
 Goals are rendered exactly at the target, and the dataset's episode identity
 restores the intended environment branch. The evaluation manifest is pinned.
 
