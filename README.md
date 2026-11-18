@@ -159,7 +159,7 @@ workers, and a context window of up to three frames.
 | Cube | 10 | 10 | 0.05 |
 | Reacher | 10 | 20 | 0.05 |
 | TwoRoom | 10 | 0.1 | 0.05 |
-| Teleport V5 | 150 | 1 | 0.05 |
+| Teleport | 150 | 1 | 0.05 |
 | LIBERO | 30 | 10 | 0.08 |
 | Stochastic Boxing | 50 | 0.1 (categorical CE) | 0.05 (NFWM only) |
 
