@@ -5,7 +5,7 @@ videos. No generated imagery, frame repair, or new model output is introduced.
 
 | File | Source in the NFWM Project Page repository | Presentation |
 |---|---|---|
-| `nfwm-mark.svg` | `assets/images/nfwm-mark.svg` | Unmodified existing project mark |
+| `nfwm-mark.svg` | `index.html`, header `.brand-mark` | Same monochrome path and stroke width as the project page, with a white background for readability in both themes |
 | `method.png` | `assets/images/paper/method-nfwm.png` | Unmodified architecture illustration |
 | `pusht-planning.gif` | `assets/videos/tasks/pusht.mp4` | Full 12-second example, resized to 800 pixels wide and encoded at 12 fps |
 | `teleport-futures.gif` | `assets/videos/tasks/teleport-futures.mp4` | Full four-second paired-future clip, resized to 720 pixels wide and encoded at 10 fps |

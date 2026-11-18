@@ -38,9 +38,13 @@
 
 ---
 
-Visual world modeling with invertible representations and action-conditioned
-prediction. This repository provides NFWM, LeWM, and SMWM training and evaluation
-on PushT, Cube, Reacher, TwoRoom, Teleport TwoRoom, LIBERO, and Stochastic Boxing.
+NFWM jointly learns an invertible observation representation and stochastic
+dynamics through exact conditional maximum likelihood. The encoder's inverse
+provides observation generation without a separately trained decoder, connecting
+prediction and planning in latent space with visualizing possible futures.
+
+This repository provides NFWM, LeWM, and SMWM training and evaluation on PushT,
+Cube, Reacher, TwoRoom, Teleport TwoRoom, LIBERO, and Stochastic Boxing.
 
 | 🧩 Preserve information | 🎲 Model uncertainty | 🎯 Plan and act |
 |---|---|---|
@@ -90,13 +94,21 @@ implementation and evaluation details.
 <a id="quick-start"></a>
 ## 🚀 Quick Start
 
-Use Python 3.10 and a CUDA-compatible PyTorch installation. Run commands from the
-checkout root:
+Use a CUDA-compatible PyTorch installation. Choose the environment for your task
+before installing dependencies:
+
+| Workflow | Python | Setup |
+|---|---|---|
+| World-model training and CEM evaluation | 3.10 | [requirements.txt](requirements.txt) |
+| LIBERO evaluation | 3.12, in a separate environment | [requirements-libero.txt](requirements-libero.txt) plus the pinned simulator and reset adapters in the [LIBERO setup guide](docs/reproduction.md#libero-environment) |
+| Stochastic Boxing | 3.10 | `requirements.txt` plus [requirements-boxing.txt](requirements-boxing.txt). See the [Boxing setup and ROM requirements](docs/boxing.md#install-and-evaluate). |
+
+For PushT, run these commands from the checkout root:
 
 ```bash
 git clone https://github.com/peter-lizijia/nfwm.git
 cd nfwm
-python -m venv .venv
+python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 
@@ -106,7 +118,8 @@ python -m world_models evaluate --task pusht --model nfwm \
 ```
 
 Use `--model lewm` or `--model smwm` for either baseline. Use `--task cube`,
-`reacher`, `tworoom`, `teleport`, `libero`, or `boxing` for another environment.
+`reacher`, `tworoom`, or `teleport` for another CEM environment. For `libero` or
+`boxing`, complete the corresponding setup above before running evaluation.
 Downloads are task-specific, revision-pinned, resumable through Hugging Face,
 and SHA-256 verified. No cluster paths or Slurm installation are needed.
 

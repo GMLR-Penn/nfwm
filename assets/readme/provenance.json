@@ -4,10 +4,12 @@
   "files": [
     {
       "asset": "nfwm-mark.svg",
-      "source": "assets/images/nfwm-mark.svg",
-      "processing": "Unmodified copy",
-      "source_sha256": "eeaa7519ad6339bcaa78e2c2c99e0eb0ffcf428ab033b1938554aee3dee63912",
-      "asset_sha256": "eeaa7519ad6339bcaa78e2c2c99e0eb0ffcf428ab033b1938554aee3dee63912"
+      "source": "index.html",
+      "processing": "Extract the project page header SVG, resolve currentColor to #222222, and add a white background for readability in both themes. Preserve the path, viewBox, and 3.5 stroke width.",
+      "source_sha256": "5978851935c9fe8e3dc02fdd7c0f1f05657e274f89b37cc6450abaa374074144",
+      "asset_sha256": "df2568a73b40f54076375c25786c5c89802012c01949d9eb9154fe3661e4c810",
+      "source_selector": ".site-header .brand-mark",
+      "source_revision": "3e1473cb3393ce6abc926721545b9e1cfa16a48b"
     },
     {
       "asset": "method.png",
